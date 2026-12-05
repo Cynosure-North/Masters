@@ -7,7 +7,7 @@ from consent import main as consent_screen
 from phase_1 import Phase1
 from interview import main as record_interview
 
-PHASE = 1
+PHASE = 2
 
 def make_session_directory(parent: Path) -> Path:
 	"""Create a UUID-named root directory and the four required condition folders."""
@@ -30,7 +30,7 @@ def consent(participant_dir):
 		(participant_dir / "no_quotes").touch()
 
 def main():
-	parent = Path(Path(__file__).parent.parent / "Mocap Data" / f"phase{PHASE}")
+	parent = Path(Path(__file__).parent.parent / "Data" / f"phase{PHASE}")
 	participant_dir = make_session_directory(parent)
 	with open(Path(__file__).parent / "data" / "phrases.txt") as f:
 		quotes = f.read().splitlines()
@@ -59,6 +59,29 @@ def main():
 			if phase_process.is_alive():
 				phase_process.terminate()
 				phase_process.join()
+	elif PHASE == 2:
+		recv, send = mp.Pipe(duplex=False)
+		recorder = OptiTrackRecorder(recv)
+		phase2 = Phase2(send, participant_dir, quotes)
+
+		recorder_process = mp.Process(target=recorder.start_server)
+		phase_process = mp.Process(target=phase2.run)
+		recorder_process.start()
+		phase_process.start()
+
+		try:
+			record_interview(participant_dir)	# Computer has no mic
+		finally:
+			send.send("stop")
+			recorder_process.join(2)
+			if recorder_process.is_alive():
+				recorder_process.terminate()
+				recorder_process.join()
+
+			if phase_process.is_alive():
+				phase_process.terminate()
+				phase_process.join()
+
 		
 if __name__ == "__main__":
 	main()

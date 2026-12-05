@@ -1,56 +1,24 @@
 import datetime as dt
-import math
 import random
 import tkinter as tk
 from pathlib import Path
 import json
-import optitrack_interface
 import sys
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 # from Models.Motion.main import init_model
 
-phase_runner = None
-def handle_frame(raw_frame, frame):
-	phase_runner._handle_frame(raw_frame, frame)
-
 class Phase2:
 	"""Coordinates current folder and quote state for each recording block."""
-	def __init__(self, pipe, root_dir: Path, quote_bank_: list[str], duration_minutes: float = 8):
+	def __init__(self, pipe, root_dir: Path, quote_bank: list[str], duration_minutes: float = 8):
 		self.pipe = pipe
 		self.root_dir = root_dir
-		self.quote_bank = quote_bank_
+		self.quote_bank = quote_bank
 		random.shuffle(self.quote_bank)
 		self.duration_seconds = duration_minutes * 60
 
-		self.tk_typed_text = None
-		self.raw_text = []
-		self.dropped_chars = []
-		self.frames = []
-		self.text_log = []
 		self.keyboard_log = []
 
-		global phase_runner
-		phase_runner = self
-
-	@property
-	def display_text(self):
-		if self.raw_text:
-			return "".join([x for x,y in zip(self.raw_text, self.dropped_chars) if not y])
-		return ""
-
-	def _handle_frame(self, raw_frame, frame):
-		# res = self.model(frame)
-
-		# if res is not None:
-		# 	self.dropped_chars.append(False)		# NOTE: If the text changes too much the masking will get weird
-		# 	self.raw_text = res
-		# 	self.tk_typed_text.set(self.display_text)
-
-		now = str(dt.datetime.now().time())
-		self.frames.append((now, raw_frame[1]))
-		self.text_log.append((now, self.raw_text, self.dropped_chars))
-
-	def _finish_quote(self, quote, time_taken):
+	def _finish_quote(self, stage, quote, final_text, time_taken):
 		def unique_path(pth):
 			if not pth.exists():
 				return pth
@@ -63,115 +31,222 @@ class Phase2:
 		result = {
 			"quote": quote,
 			"time_taken": time_taken,
-			"final_text": self.display_text,
-			"keyboard_log": self.keyboard_log,
-			"frame_file_path": None }
-
-		file_path = unique_path(self.root_dir / f"{quote}.json")
+			"final_text": final_text,
+			"keyboard_log": self.keyboard_log }
+	
+		file_path = unique_path(self.root_dir / stage / f"{quote}.json")
+		file_path.parent.mkdir(exist_ok=True)
 
 		with open(file_path, 'w') as file:
 			file.write(json.dumps(result))
 		if self.pipe:
 			self.pipe.put(str(file_path.with_suffix(".txt")))
 
-		self.tk_typed_text.set("")
-		self.raw_text = []
-		self.dropped_chars = []
-		self.frames = []
-		self.keystroke_log = []
+		print(f"saved {file_path}")
+
 		self.keyboard_log = []
 
 
 	def run(self) -> None:
 
+		def next_step():
+			nonlocal stage_index, stage, step, stages, stage_end_time, in_step, target_text
+
+			stage_index += 1
+			if stage_index >= len(stages):
+				end_of_experiment()
+				return
+			else:
+				stage, step = stages[stage_index]
+				print(f"Folder: {stage}, Step: {step}")
+				
+				in_step = False
+				stage_end_time = None
+
+				if step == "typing":
+					target_text.config(text=f"Change to {stage}\n"
+											"Type the following quotes\n"
+											"press the left pedal button when you're ready",
+								 highlightbackground="red", highlightthickness=20)
+
+				elif step == "tlx":
+					target_text.config(text="Please complete the questionnaire on paper"
+											"press the left pedal button when you're done\n"
+											f"({(stage_index+2)//2}/{len(stages)//2})",
+								 highlightbackground="red", highlightthickness=20)
+
+
 		def next_quote() -> None:
-			nonlocal current_quote, start_time, end_time
+			nonlocal current_quote, start_time, stage_end_time, tk_typed_text, stage
 
 			now = dt.datetime.now()
 			time_taken = (now - start_time).total_seconds()
 
-			if now >= end_time:
-				end_of_experiment()
-			else:
-				if current_quote is not None:
-					self._finish_quote(current_quote, time_taken)
+			if current_quote is not None:
+				self._finish_quote(stage, current_quote, tk_typed_text.get(), time_taken)
+			tk_typed_text.set("")
 
+			if now >= stage_end_time:
+				next_step()
+			else:
 				current_quote = self.quote_bank.pop().lower()
 
 				start_time = now
 				target_text.config(text=current_quote, highlightthickness=0)
 
 		def end_of_experiment():
-			window.unbind("<F13>")
-			window.unbind("<F15>")
-			window.unbind("<F14>")
-
 			print(f"\nExperiment completed. Files saved under: {self.root_dir}")
 
 			target_text.config(text="Experiment completed\n\nThank you for participating",
-							highlightbackground="red", highlightthickness=20)
+								highlightbackground="red", highlightthickness=20)
 
 			window.after(15_000, window.destroy)
 
-		def on_left_pedal_button(_event: tk.Event) -> None:
-			nonlocal end_time
 
-			if end_time is None:
+
+		def on_left_pedal_button(_event: tk.Event) -> None:
+			nonlocal stage_end_time, in_step
+
+			if not in_step:
+
 				if self.pipe:
 					self.pipe.put("start")
-				end_time = dt.datetime.now() + dt.timedelta(seconds=self.duration_seconds)
-				next_quote()
+
+				in_step = True
+				stage_end_time = dt.datetime.now() + dt.timedelta(seconds=self.duration_seconds)
+
+				if step == "typing":
+					next_quote()
+				else:
+					next_step()
 
 		def on_right_pedal_button(_event: tk.Event) -> None:
-			nonlocal current_quote
+			pass
+
+		middle_pedal_count = 0
+		def on_middle_pedal_button(_event: tk.Event) -> None:
+			nonlocal middle_pedal_count, current_quote, tk_typed_text
+
+			# the middle pedal triggers twice per press
+			middle_pedal_count += 1
+			if middle_pedal_count % 2 == 1:
+				return
 
 			# check if they're reasonably close to the end (to somewhat prevent accidental presses)
 			if current_quote is not None and \
-			math.abs((len(self.display_text) - current_quote) / len(current_quote)) < 0.1:
+			len(tk_typed_text.get()) > 0.4 * len(current_quote):
 				next_quote()
 
-		def on_middle_pedal_button(_event: tk.Event) -> None:
-			if self.raw_text:
-				self.dropped_chars[-1] = True
-				self.tk_typed_text.set(self.display_text)
-				self.keyboard_log.append((str(dt.datetime.now().time()), "-"))
 
-		def on_keyboard(event: tk.Event) -> None:
-			if event.char == "\t":
-				next_quote()
-			elif event.char.isalpha() or event.char == " ":
+		pressed_keys: set[int] = set()        # use keycode (layout-independent repeat identity)
+		release_jobs: dict[int, str] = {}
+		RELEASE_DELAY_MS = 35                 # key-repeat guard window
+
+		def finalize_release(code: int) -> None:
+			pressed_keys.discard(code)
+			release_jobs.pop(code, None)
+
+		def on_key_press(event: tk.Event) -> None:
+			nonlocal tk_typed_text
+
+			code = event.keycode
+
+			# If a release is pending, this press is part of auto-repeat -> cancel release, ignore press.
+			job = release_jobs.pop(code, None)
+			if job is not None:
+				window.after_cancel(job)
+				return
+
+			if code in pressed_keys:
+				return
+
+			pressed_keys.add(code)
+
+			if event.char.isalpha() or event.char == " ":
 				self.keyboard_log.append((str(dt.datetime.now().time()), event.char))
 
-				self.raw_text.append(event.char)
-				self.tk_typed_text.set(self.display_text)
-				
+				tk_typed_text.set(tk_typed_text.get() + event.char)
 
-		# TODO: Should do flat, curved, and traditional keyboard
+		def on_key_release(event: tk.Event) -> None:
+			code = event.keycode
+
+			# Delay actual release. Auto-repeat press arrives quickly and cancels this.
+			old = release_jobs.get(code)
+			if old is not None:
+				window.after_cancel(old)
+
+			release_jobs[code] = window.after(RELEASE_DELAY_MS, lambda c=code: finalize_release(c))
+
+		def bind():
+			nonlocal window
+
+			window.bind("1", on_left_pedal_button)
+			window.bind("2", on_middle_pedal_button)
+			window.bind("3", on_right_pedal_button)
+
+			window.bind("<F13>", on_right_pedal_button)
+			window.bind("<F15>", on_left_pedal_button)
+			window.bind("<F14>", on_middle_pedal_button)
+			window.bind("<KeyPress>", on_key_press)
+			window.bind("<KeyRelease>", on_key_release)
+
+		def unbind():
+			nonlocal window
+
+			window.unbind("<F13>")
+			window.unbind("<F15>")
+			window.unbind("<F14>")
+			window.unbind("<KeyPress>")
+			window.unbind("<KeyRelease>")
+
+
+
+		folder_names = ["regular", "flat", "legs"]
+		random.shuffle(folder_names)
+		with open(self.root_dir / "surface_order", 'w') as f:
+			f.write(str(folder_names))
+		stages = [(folder, step) for folder in folder_names for step in ("typing", "tlx")]
+
+		stage_index = -1
+		stage = None
+		step = None
+		in_step = False
+
 		current_quote = None
 		start_time = dt.datetime.now()
-		end_time = dt.datetime.now() + dt.timedelta(seconds=self.duration_seconds)
+		stage_end_time = dt.datetime.now() + dt.timedelta(seconds=self.duration_seconds)
 
 		window = tk.Tk()
 		window.attributes('-fullscreen', True)
-		target_text = tk.Label(window, text="Press the left pedal button when you're ready to start",
-								font=("Helvetica", 64, "bold"), wraplength=1500,
-								highlightbackground="red", highlightthickness=20)
-		typed_text = tk.Label(window, textvariable=self.tk_typed_text, font=("Helvetica", 64, "bold"), wraplength=1500)
-		target_text.pack(expand=True)
-		typed_text.pack(expand=True)
-		self.tk_typed_text = tk.StringVar()
+		bind()
 
-		window.bind("<F13>", on_right_pedal_button)
-		window.bind("<F15>", on_left_pedal_button)
-		window.bind("<F14>", on_middle_pedal_button)
-		window.bind("<Key>", on_keyboard)
+		tk_typed_text = tk.StringVar()
+
+		window.grid_rowconfigure(0, weight=1, uniform="halves")
+		window.grid_rowconfigure(1, weight=1, uniform="halves")
+		window.grid_columnconfigure(0, weight=1)
+
+		target_text = tk.Label(window, text="Press the left pedal button when you're ready to start",
+							   font=("Helvetica", 64, "bold"), wraplength=1500, justify="center",
+							   highlightbackground="red", highlightthickness=20)
+		typed_text = tk.Label(window, textvariable=tk_typed_text, font=("Helvetica", 64, "bold"),
+							  wraplength=1500, justify="center")
+		target_text.grid(row=0, column=0, sticky="nsew")
+		typed_text.grid(row=1, column=0, sticky="nsew")
+
+		next_step()
+
 
 		window.mainloop()
 
 if __name__ == "__main__":
-	Phase2((None, Path(__file__).parent / "data" / "test"), 
+	Phase2(None, Path(__file__).parent / "data" / "test", 
 			["To live is the rarest thing in the world. Most people exist, that is all",
 			"Live in the sunshine, swim the sea, drink the wild air",
 			"Success usually comes to those who are too busy to be looking for it",
 			"You know you're in love when you can't fall asleep because reality is finally better than your dreams"],
-			1).run()
+			0.5).run()
+	
+# TODO:
+# Limit typing/advancing to when they're in the right step
+# Sync up keylog and gloves
