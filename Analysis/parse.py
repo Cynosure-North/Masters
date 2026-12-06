@@ -24,7 +24,7 @@ def parse(data_dir: Path):
 				
 				incorrect_not_fixed = editdistance.eval(quote, final_text)
 				incorrect_fixed = typed.count('-')
-				c = max(len(quote), len(final)) - incorrect_not_fixed
+				c = max(len(quote), len(final_text)) - incorrect_not_fixed
 
 				wpm = (len(final_text) -1) / time_taken * 12
 				uer = incorrect_not_fixed = (c + incorrect_fixed + incorrect_not_fixed)

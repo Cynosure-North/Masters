@@ -89,7 +89,7 @@ class Phase2:
 			if now >= stage_end_time:
 				next_step()
 			else:
-				current_quote = self.quote_bank.pop().lower()
+				current_quote = random.choice(self.quote_bank)
 
 				start_time = now
 				target_text.config(text=current_quote, highlightthickness=0)
