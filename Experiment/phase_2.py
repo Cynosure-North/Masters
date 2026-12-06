@@ -247,6 +247,3 @@ if __name__ == "__main__":
 			"You know you're in love when you can't fall asleep because reality is finally better than your dreams"],
 			0.5).run()
 	
-# TODO:
-# Limit typing/advancing to when they're in the right step
-# Sync up keylog and gloves

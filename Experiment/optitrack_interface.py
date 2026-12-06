@@ -3,9 +3,7 @@ import time
 from threading import Lock
 from pathlib import Path
 from natnet import DataFrame, NatNetClient
-
-from parse_optitrack import calculate_origin, frame_point_array, parse_test
-
+import datetime as dt
 
 class OptiTrackRecorder:
 	def __init__(self, recv_pipe):
@@ -77,21 +75,22 @@ class OptiTrackRecorder:
 			if self.data_description is None:
 				self.rejected_frames += 1
 				return
+			self.frames.append((dt.datetime.now(), data_frame))
 
-			frame = frame_point_array(data_frame, self.data_description, self.calibrated_origin)
-			if frame is not None:
-				self.frames.append(frame)
+			# frame = frame_point_array(data_frame, self.data_description, self.calibrated_origin)
+			# if frame is not None:
+			# 	self.frames.append(frame)
 
-				# Keeps retrying until it sticks
-				if self.calibrated_origin is None:
-					self.calibrated_origin = calculate_origin(self.frames)
-					if self.calibrated_origin is not None:
-						self.frames = [(x[0], x[1] - self.calibrated_origin) for x in self.frames]
+			# 	# Keeps retrying until it sticks
+			# 	if self.calibrated_origin is None:
+			# 		self.calibrated_origin = calculate_origin(self.frames)
+			# 		if self.calibrated_origin is not None:
+			# 			self.frames = [(x[0], x[1] - self.calibrated_origin) for x in self.frames]
 
-				if self.test:
-					print(parse_test(frame))
-			else:
-				self.rejected_frames += 1
+			# 	if self.test:
+			# 		print(parse_test(frame))
+			# else:
+			# 	self.rejected_frames += 1
 				
 
 if __name__ == "__main__":
