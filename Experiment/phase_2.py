@@ -147,7 +147,10 @@ class Phase2:
 			release_jobs.pop(code, None)
 
 		def on_key_press(event: tk.Event) -> None:
-			nonlocal tk_typed_text
+			nonlocal tk_typed_text, in_step
+
+			if not in_step:
+				return
 
 			code = event.keycode
 
@@ -240,7 +243,9 @@ class Phase2:
 		window.mainloop()
 
 if __name__ == "__main__":
-	Phase2(None, Path(__file__).parent / "data" / "test", 
+	output_dir = Path(__file__).parent / "data" / "test"
+	output_dir.mkdir(exist_ok=True, parents=True)
+	Phase2(None, output_dir, 
 			["To live is the rarest thing in the world. Most people exist, that is all",
 			"Live in the sunshine, swim the sea, drink the wild air",
 			"Success usually comes to those who are too busy to be looking for it",
