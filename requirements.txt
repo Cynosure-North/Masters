@@ -6,10 +6,10 @@ natnet
 sounddevice
 
 # Extras, only needed for processing data into a form that can the models train on
-trafilatura
-warcio
-requests
-torchaudio
+# trafilatura
+# warcio
+# requests
+# torchaudio
 
 # Depending on OS
-triton-windowse
+# triton-windowse

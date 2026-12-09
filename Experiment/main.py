@@ -5,6 +5,7 @@ import multiprocessing as mp
 from optitrack_interface import OptiTrackRecorder
 from consent import main as consent_screen
 from phase_1 import Phase1
+from phase_2 import Phase2
 from interview import main as record_interview
 
 PHASE = 2
