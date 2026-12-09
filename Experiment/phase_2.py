@@ -229,10 +229,10 @@ class Phase2:
 		window.grid_columnconfigure(0, weight=1)
 
 		target_text = tk.Label(window, text="Press the left pedal button when you're ready to start",
-							   font=("Helvetica", 64, "bold"), wraplength=1500, justify="center",
+							   font=("Helvetica", 48, "bold"), wraplength=1200, justify="center",
 							   highlightbackground="red", highlightthickness=20)
-		typed_text = tk.Label(window, textvariable=tk_typed_text, font=("Helvetica", 64, "bold"),
-							  wraplength=1500, justify="center")
+		typed_text = tk.Label(window, textvariable=tk_typed_text, font=("Helvetica", 48, "bold"),
+							  wraplength=1200, justify="center")
 		target_text.grid(row=0, column=0, sticky="nsew")
 		typed_text.grid(row=1, column=0, sticky="nsew")
 
