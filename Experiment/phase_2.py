@@ -40,7 +40,7 @@ class Phase2:
 		with open(file_path, 'w') as file:
 			file.write(json.dumps(result))
 		if self.pipe:
-			self.pipe.put(str(file_path.with_suffix(".txt")))
+			self.pipe.send(str(file_path.with_suffix(".txt")))
 
 		print(f"saved {file_path}")
 
@@ -132,9 +132,9 @@ class Phase2:
 			if middle_pedal_count % 2 == 1:
 				return
 
-				# check if they're reasonably close to the end (to somewhat prevent accidental presses)
-				if current_quote is not None:
-					next_quote()
+			# check if they're reasonably close to the end (to somewhat prevent accidental presses)
+			if current_quote is not None:
+				next_quote()
 
 
 		pressed_keys: set[int] = set()        # use keycode (layout-independent repeat identity)

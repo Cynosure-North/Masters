@@ -42,7 +42,13 @@ class OptiTrackRecorder:
 				if not self.pipe.poll(0.1):
 					continue
 
-				message = self.pipe.recv()
+				try:
+					message = self.pipe.recv()
+					print("Received:", message)
+				except EOFError:
+					print("Pipe closed")
+					break
+
 				if message == "start":	# Start recording
 					with self._state_lock:
 						self.frames = []
