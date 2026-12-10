@@ -1,5 +1,6 @@
 import datetime as dt
 import random
+import keyboard
 import tkinter as tk
 from pathlib import Path
 import json
@@ -89,7 +90,7 @@ class Phase2:
 			if now >= stage_end_time:
 				next_step()
 			else:
-				current_quote = random.choice(self.quote_bank)
+				current_quote = random.choice(self.quote_bank).lower()
 
 				start_time = now
 				target_text.config(text=current_quote, highlightthickness=0)
@@ -132,8 +133,8 @@ class Phase2:
 			if middle_pedal_count % 2 == 1:
 				return
 
-			# check if they're reasonably close to the end (to somewhat prevent accidental presses)
-			if current_quote is not None:
+
+			if current_quote is not None and len(tk_typed_text.get()) > 2:
 				next_quote()
 
 
@@ -237,6 +238,9 @@ class Phase2:
 		typed_text.grid(row=1, column=0, sticky="nsew")
 
 		next_step()
+		
+		for key in ["ctrl", "alt", "windows", "caps lock"]:
+			keyboard.block_key(key)
 
 
 		window.mainloop()
@@ -251,3 +255,5 @@ if __name__ == "__main__":
 			"You know you're in love when you can't fall asleep because reality is finally better than your dreams"],
 			0.5).run()
 	
+	
+# TODO: Add requirements and phrase bank to git (they're not appearing on my laptop)
