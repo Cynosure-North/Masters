@@ -22,10 +22,10 @@ def show_nasa_tlx(window: tk.Misc | None = None) -> dict[str, int]:
 	then restored after the participant submits or closes the questionnaire.
 	"""
 	own_window = window is None
-	if own_window:
+	if window is None:
 		window = tk.Tk()
 		window.title("NASA-TLX")
-		window.geometry("1000x800")
+		window.attributes('-fullscreen', True)
 
 	if not isinstance(window, (tk.Tk, tk.Toplevel)):
 		raise TypeError("window must be a Tk or Toplevel instance")
@@ -59,7 +59,7 @@ def show_nasa_tlx(window: tk.Misc | None = None) -> dict[str, int]:
 	style.configure("TLX.Question.TLabel", background="#ffffff", foreground="#44546a",
 				   font=("Segoe UI", 10))
 	style.configure("TLX.Endpoint.TLabel", background="#ffffff", foreground="#44546a",
-				   font=("Segoe UI", 9))
+				   font=("Segoe UI", 11))
 	style.configure("TLX.Value.TLabel", background="#ffffff", foreground="#172b4d",
 				   font=("Segoe UI", 10, "bold"))
 	style.configure("TLX.Card.TButton", font=("Segoe UI", 11, "bold"), padding=(18, 9))
@@ -67,11 +67,59 @@ def show_nasa_tlx(window: tk.Misc | None = None) -> dict[str, int]:
 	page = ttk.Frame(window, style="TLX.Page.TFrame", padding=(24, 18, 24, 18))
 	page.pack(fill="both", expand=True)
 
-	title = ttk.Label(page, text="NASA Task Load Index", style="TLX.Title.TLabel")
-	title.pack(pady=(0, 12))
+	scrollbar = ttk.Scrollbar(page, orient="vertical")
+	canvas = tk.Canvas(page, background="#f4f6f8", highlightthickness=0,
+					   yscrollcommand=scrollbar.set)
+	canvas.pack(side="left", fill="both", expand=True)
+	scrollbar.configure(command=canvas.yview)
 
-	card = ttk.Frame(page, style="TLX.Card.TFrame", padding=(18, 12))
-	card.pack(fill="both", expand=True)
+	card = ttk.Frame(canvas, style="TLX.Card.TFrame", padding=(18, 12))
+	canvas_window = canvas.create_window((0, 0), window=card, anchor="nw")
+
+	tlx_rows: list[ttk.Frame] = []
+
+	def sync_scroll_region(_event: tk.Event | None = None) -> None:
+		canvas_width = canvas.winfo_width()
+		canvas_height = canvas.winfo_height()
+		card_height = card.winfo_reqheight()
+		overflows = card_height > canvas_height
+
+		if overflows:
+			canvas.itemconfigure(canvas_window, width=canvas_width, height=0)
+			canvas.configure(scrollregion=(0, 0, canvas_width, card_height))
+			if not scrollbar.winfo_ismapped():
+				scrollbar.pack(side="right", fill="y")
+		else:
+			canvas.itemconfigure(canvas_window, width=canvas_width, height=canvas_height)
+			canvas.configure(scrollregion=(0, 0, canvas_width, canvas_height))
+			if scrollbar.winfo_ismapped():
+				scrollbar.pack_forget()
+			canvas.yview_moveto(0)
+
+	card.bind("<Configure>", sync_scroll_region, add=True)
+	canvas.bind("<Configure>", sync_scroll_region, add=True)
+
+	def form_overflows() -> bool:
+		return card.winfo_reqheight() > canvas.winfo_height()
+
+	def on_mousewheel(event: tk.Event) -> str:
+		if form_overflows():
+			canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+		return "break"
+
+	def on_scroll_up(_event: tk.Event) -> str:
+		if form_overflows():
+			canvas.yview_scroll(-1, "units")
+		return "break"
+
+	def on_scroll_down(_event: tk.Event) -> str:
+		if form_overflows():
+			canvas.yview_scroll(1, "units")
+		return "break"
+
+	window.bind("<MouseWheel>", on_mousewheel, add=True)
+	window.bind("<Button-4>", on_scroll_up, add=True)
+	window.bind("<Button-5>", on_scroll_down, add=True)
 
 	variables: dict[str, tk.IntVar] = {}
 	selected: set[str] = set()
@@ -84,7 +132,8 @@ def show_nasa_tlx(window: tk.Misc | None = None) -> dict[str, int]:
 
 	for name, question, low_label, high_label in NASA_TLX_ITEMS:
 		row = ttk.Frame(card, style="TLX.Card.TFrame")
-		row.pack(fill="x", expand=True, pady=3)
+		tlx_rows.append(row)
+		row.pack(fill="x", expand=True, pady=(10, 10))
 
 		top = ttk.Frame(row, style="TLX.Card.TFrame")
 		top.pack(fill="x")
@@ -100,20 +149,21 @@ def show_nasa_tlx(window: tk.Misc | None = None) -> dict[str, int]:
 		variables[name] = variable
 		scale = tk.Scale(
 			row,
-			from_=-1,
+			from_=0,
 			to=100,
-			resolution=1,
+			resolution=5,
 			orient="horizontal",
 			variable=variable,
 			showvalue=False,
-			tickinterval=20,
-			length=600,
+			tickinterval=10,
 			background="#ffffff",
 			troughcolor="#dfe7ef",
 			highlightthickness=0,
 			activebackground="#7a9cc6",
 		)
-		scale.pack(fill="x", expand=True)
+		scale.pack(fill="x", expand=True, pady=(10, 0))
+		scale.bind("<Button-1>", lambda event, scale=scale: jump_scale_to_mouse(scale, event), add=True)
+		scale.bind("<B1-Motion>", lambda event, s=scale: jump_scale_to_mouse(s, event), add=True)
 
 		def selection_changed(event, name=name, variable=variable) -> None:
 			mark_selected(name, variable)
@@ -125,15 +175,16 @@ def show_nasa_tlx(window: tk.Misc | None = None) -> dict[str, int]:
 
 		endpoints = ttk.Frame(row, style="TLX.Card.TFrame")
 		endpoints.pack(fill="x")
-		ttk.Label(endpoints, text=low_label, style="TLX.Endpoint.TLabel").pack(side="left")
-		ttk.Label(endpoints, text=high_label, style="TLX.Endpoint.TLabel").pack(side="right")
+		ttk.Label(endpoints, text=low_label, style="TLX.Endpoint.TLabel").pack(side="left", pady=(10, 0))
+		ttk.Label(endpoints, text=high_label, style="TLX.Endpoint.TLabel").pack(side="right", pady=(10, 0))
+
 
 	status = ttk.Label(card, text="", foreground="#b42318", background="#ffffff",
 				   font=("Segoe UI", 10))
 	status.pack(pady=(8, 0))
 
-	submit = ttk.Button(page, text="Submit", style="TLX.Card.TButton", state="disabled")
-	submit.pack(pady=(12, 0))
+	submit = ttk.Button(card, text="Submit", style="TLX.Card.TButton", state="disabled")
+	submit.pack(side="bottom", pady=(12, 0))
 
 	result: dict[str, int] = {}
 
@@ -155,15 +206,6 @@ def show_nasa_tlx(window: tk.Misc | None = None) -> dict[str, int]:
 			page.destroy()
 
 	submit.configure(command=submit_ratings)
-
-	def on_closing():
-		missing = [name for name, *_rest in NASA_TLX_ITEMS if name not in selected]
-		if missing:
-			status.configure(text="Please select a value for every scale: " + ", ".join(missing))
-		else:
-			page.destroy()
-
-	window.protocol("WM_DELETE_WINDOW", submit_ratings if own_window else on_closing)
 
 	if own_window:
 		window.mainloop()
@@ -190,7 +232,7 @@ def show_nasa_tlx_pairwise(window: tk.Misc | None = None) -> dict[str, int]:
 	if own_window:
 		window = tk.Tk()
 		window.title("NASA-TLX Pairwise Comparisons")
-		window.geometry("1000x500")
+		window.attributes('-fullscreen', True)
 
 	if not isinstance(window, (tk.Tk, tk.Toplevel)):
 		raise TypeError("window must be a Tk or Toplevel instance")
@@ -212,9 +254,6 @@ def show_nasa_tlx_pairwise(window: tk.Misc | None = None) -> dict[str, int]:
 		if manager:
 			getattr(child, f"{manager}_forget")()
 
-	if unbind is not None:
-		unbind()
-
 	window.configure(background="#f4f6f8")
 	style = ttk.Style(window)
 	style.configure("TLX.Page.TFrame", background="#f4f6f8")
@@ -222,15 +261,11 @@ def show_nasa_tlx_pairwise(window: tk.Misc | None = None) -> dict[str, int]:
 	style.configure("TLX.Title.TLabel", background="#172b4d", foreground="#ffffff",
 				   font=("Segoe UI", 18, "bold"))
 	style.configure("TLX.Question.TLabel", background="#ffffff", foreground="#172b4d",
-				   font=("Segoe UI", 13))
-	style.configure("TLX.Option.TButton", font=("Segoe UI", 13, "bold"), padding=(18, 16))
+				   font=("Segoe UI", 20))
+	style.configure("TLX.Option.TButton", font=("Segoe UI", 20, "bold"), padding=(18, 16))
 
 	page = ttk.Frame(window, style="TLX.Page.TFrame", padding=(24, 24))
 	page.pack(fill="both", expand=True)
-
-	title = ttk.Label(page, text="Pairwise Comparison", style="TLX.Title.TLabel",
-				  anchor="center", padding=(12, 10))
-	title.pack(fill="x", pady=(0, 18))
 
 	card = ttk.Frame(page, style="TLX.Card.TFrame", padding=(24, 18))
 	card.pack(fill="both", expand=True)
@@ -251,15 +286,12 @@ def show_nasa_tlx_pairwise(window: tk.Misc | None = None) -> dict[str, int]:
 
 	button_frame = ttk.Frame(card, style="TLX.Card.TFrame")
 	button_frame.pack(fill="x", expand=True)
-	button_frame.grid_columnconfigure(0, weight=1)
-	button_frame.grid_columnconfigure(1, weight=1)
-	button_left = ttk.Button(button_frame, style="TLX.Option.TButton")
-	button_right = ttk.Button(button_frame, style="TLX.Option.TButton")
+	button_frame.grid_columnconfigure(0, weight=1, uniform="pairwise-options")
+	button_frame.grid_columnconfigure(1, weight=1, uniform="pairwise-options")
+	button_left = ttk.Button(button_frame, style="TLX.Option.TButton", width=24)
+	button_right = ttk.Button(button_frame, style="TLX.Option.TButton", width=24)
 	button_left.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
 	button_right.grid(row=0, column=1, sticky="nsew", padx=(10, 0))
-
-	progress = ttk.Label(card, text="", style="TLX.Question.TLabel", anchor="center")
-	progress.pack(pady=(20, 0))
 
 	def finish() -> None:
 		result.update(weights)
@@ -281,14 +313,8 @@ def show_nasa_tlx_pairwise(window: tk.Misc | None = None) -> dict[str, int]:
 		left_name, right_name = pairs[pair_index]
 		button_left.configure(text=left_name, command=lambda: choose(left_name))
 		button_right.configure(text=right_name, command=lambda: choose(right_name))
-		progress.configure(text=f"Comparison {pair_index + 1} of {len(pairs)}")
 
 	show_pair(index)
-
-	def prevent_close() -> None:
-		progress.configure(text=f"Please complete all comparisons ({index} of {len(pairs)} completed)")
-
-	window.protocol("WM_DELETE_WINDOW", window.destroy if own_window and index == len(pairs) else prevent_close)
 
 	if own_window:
 		window.mainloop()
@@ -305,4 +331,36 @@ def show_nasa_tlx_pairwise(window: tk.Misc | None = None) -> dict[str, int]:
 
 	return result
 
+def jump_scale_to_mouse(scale: tk.Scale, event: tk.Event) -> str:
+	"""Set a horizontal scale to the value directly under the mouse."""
+	from_value = float(str(scale.cget("from")))
+	to_value = float(str(scale.cget("to")))
+	resolution = float(str(scale.cget("resolution")))
+
+	# Tkinter reports sliderlength as a Tcl_Obj on newer Python builds.
+	# Convert it through str() and fall back to a conservative default.
+	try:
+		slider_length = float(str(scale.cget("sliderlength")))
+	except (TypeError, ValueError):
+		slider_length = 30.0
+
+	width = scale.winfo_width()
+	usable_width = max(1.0, width - slider_length)
+	x = max(0.0, min(float(event.x) - slider_length / 2, usable_width))
+	ratio = x / usable_width
+	value = from_value + ratio * (to_value - from_value)
+
+	if resolution > 0:
+		value = round(value / resolution) * resolution
+	minimum = min(from_value, to_value)
+	maximum = max(from_value, to_value)
+	value = max(minimum, min(value, maximum))
+	scale.set(value)
+
+	# Stop Tk's default Scale binding from continuing the click/drag operation.
+	return "break"
+
 # TODO: Aesthetics
+
+if __name__ == "__main__":
+	print(show_nasa_tlx())

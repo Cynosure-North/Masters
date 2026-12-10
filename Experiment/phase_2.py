@@ -71,7 +71,7 @@ class Phase2:
 								 highlightbackground="red", highlightthickness=20)
 
 				elif step == "tlx":
-					target_text.config(text="Please complete the NASA-TLX questionnaire\n"
+					target_text.config(text="Please complete the questionnaire\n"
 										"press the left pedal button when you're ready\n"
 										f"({(stage_index+2)//2}/{len(stages)//2})",
 									 highlightbackground="red", highlightthickness=20)
@@ -96,7 +96,7 @@ class Phase2:
 				target_text.config(text=current_quote, highlightthickness=0)
 
 		def end_of_experiment():
-			tlx_values = show_nasa_tlx_pairwise(window, restore_bindings=bind):
+			tlx_values = show_nasa_tlx_pairwise(window)
 			(self.root_dir / "tlx_pairwise.json").write_text(json.dumps(tlx_values, indent=2))
 			print(f"saved TLX results to {'tlx_pairwise.json'}")
 
@@ -124,7 +124,7 @@ class Phase2:
 					next_quote()
 				else:
 					unbind()
-					if tlx_values := show_nasa_tlx(window, restore_bindings=bind):
+					if tlx_values := show_nasa_tlx(window):
 						stage_dir = self.root_dir / stage
 						stage_dir.mkdir(parents=True, exist_ok=True)
 						(stage_dir / "tlx.json").write_text(json.dumps(tlx_values, indent=2))
@@ -241,12 +241,21 @@ class Phase2:
 		window.grid_columnconfigure(0, weight=1)
 
 		target_text = tk.Label(window, text="Press the left pedal button when you're ready to start",
-							   font=("Helvetica", 48, "bold"), wraplength=1200, justify="center",
+							   font=("Helvetica", 48, "bold"), justify="center",
 							   highlightbackground="red", highlightthickness=20)
 		typed_text = tk.Label(window, textvariable=tk_typed_text, font=("Helvetica", 48, "bold"),
-							  wraplength=1200, justify="center")
+							  justify="center")
 		target_text.grid(row=0, column=0, sticky="nsew")
 		typed_text.grid(row=1, column=0, sticky="nsew")
+
+		def update_wraplength(label: tk.Label, _event: tk.Event) -> None:
+			highlight = int(str(label.cget("highlightthickness") or 0))
+			border = int(str(label.cget("borderwidth") or 0))
+			available_width = max(1, label.winfo_width() - 2 * (highlight + border))
+			label.configure(wraplength=available_width)
+
+		target_text.bind("<Configure>", lambda event: update_wraplength(target_text, event), add=True)
+		typed_text.bind("<Configure>", lambda event: update_wraplength(typed_text, event), add=True)
 
 		next_step()
 		
@@ -264,7 +273,7 @@ if __name__ == "__main__":
 			"Live in the sunshine, swim the sea, drink the wild air",
 			"Success usually comes to those who are too busy to be looking for it",
 			"You know you're in love when you can't fall asleep because reality is finally better than your dreams"],
-			0.5).run()
+			0.2).run()
 	
 	
 # TODO: Add requirements and phrase bank to git (they're not appearing on my laptop)
