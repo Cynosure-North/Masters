@@ -6,7 +6,7 @@ from pathlib import Path
 import json
 import sys
 sys.path.append(str(Path(__file__).resolve().parent.parent))
-# from Models.Motion.main import init_model
+from tlx import show_nasa_tlx, show_nasa_tlx_pairwise
 
 class Phase2:
 	"""Coordinates current folder and quote state for each recording block."""
@@ -71,10 +71,10 @@ class Phase2:
 								 highlightbackground="red", highlightthickness=20)
 
 				elif step == "tlx":
-					target_text.config(text="Please complete the questionnaire on paper\n"
-											"press the left pedal button when you're done\n"
-											f"({(stage_index+2)//2}/{len(stages)//2})",
-								 highlightbackground="red", highlightthickness=20)
+					target_text.config(text="Please complete the NASA-TLX questionnaire\n"
+										"press the left pedal button when you're ready\n"
+										f"({(stage_index+2)//2}/{len(stages)//2})",
+									 highlightbackground="red", highlightthickness=20)
 
 
 		def next_quote() -> None:
@@ -96,6 +96,10 @@ class Phase2:
 				target_text.config(text=current_quote, highlightthickness=0)
 
 		def end_of_experiment():
+			tlx_values = show_nasa_tlx_pairwise(window, restore_bindings=bind):
+			(self.root_dir / "tlx_pairwise.json").write_text(json.dumps(tlx_values, indent=2))
+			print(f"saved TLX results to {'tlx_pairwise.json'}")
+
 			print(f"\nExperiment completed. Files saved under: {self.root_dir}")
 
 			target_text.config(text="Experiment completed\n\nThank you for participating",
@@ -119,6 +123,13 @@ class Phase2:
 				if step == "typing":
 					next_quote()
 				else:
+					unbind()
+					if tlx_values := show_nasa_tlx(window, restore_bindings=bind):
+						stage_dir = self.root_dir / stage
+						stage_dir.mkdir(parents=True, exist_ok=True)
+						(stage_dir / "tlx.json").write_text(json.dumps(tlx_values, indent=2))
+						print(f"saved TLX results to {stage_dir / 'tlx.json'}")
+					bind()
 					next_step()
 
 		def on_right_pedal_button(_event: tk.Event) -> None:
@@ -239,8 +250,8 @@ class Phase2:
 
 		next_step()
 		
-		for key in ["ctrl", "alt", "windows", "caps lock"]:
-			keyboard.block_key(key)
+		# for key in ["ctrl", "alt", "windows", "caps lock"]:
+		# 	keyboard.block_key(key)
 
 
 		window.mainloop()
