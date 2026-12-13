@@ -4,8 +4,7 @@ import keyboard
 import tkinter as tk
 from pathlib import Path
 import json
-import sys
-sys.path.append(str(Path(__file__).resolve().parent.parent))
+from screeninfo import get_monitors
 from tlx import show_nasa_tlx, show_nasa_tlx_pairwise
 
 class Phase2:
@@ -230,8 +229,16 @@ class Phase2:
 		start_time = dt.datetime.now()
 		stage_end_time = dt.datetime.now() + dt.timedelta(seconds=self.duration_seconds)
 
+		monitors = get_monitors()
+		# first non-primary monitor, falling back to the primary if there's only one
+		target = next((m for m in monitors if not m.is_primary), monitors[0])
+
 		window = tk.Tk()
-		window.attributes('-fullscreen', True)
+		window.geometry(f"{target.width}x{target.height}+{target.x}+{target.y}")
+		window.update_idletasks()          # let the move take effect before going fullscreen
+		window.overrideredirect(True)
+		window.focus_force()               # so the pedal/keyboard bindings receive events
+
 		bind()
 
 		tk_typed_text = tk.StringVar()
@@ -241,9 +248,9 @@ class Phase2:
 		window.grid_columnconfigure(0, weight=1)
 
 		target_text = tk.Label(window, text="Press the left pedal button when you're ready to start",
-							   font=("Helvetica", 48, "bold"), justify="center",
+							   font=("Helvetica", 128, "bold"), justify="center",
 							   highlightbackground="red", highlightthickness=20)
-		typed_text = tk.Label(window, textvariable=tk_typed_text, font=("Helvetica", 48, "bold"),
+		typed_text = tk.Label(window, textvariable=tk_typed_text, font=("Helvetica", 128, "bold"),
 							  justify="center")
 		target_text.grid(row=0, column=0, sticky="nsew")
 		typed_text.grid(row=1, column=0, sticky="nsew")
