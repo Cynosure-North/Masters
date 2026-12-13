@@ -7,7 +7,7 @@ def main() -> tuple[bool, bool] | None:
 	"""Show the consent form and return optional permissions, or None if closed."""
 	root = tk.Tk()
 	root.title("Participant Consent")
-	root.geometry("700x1000")
+	root.geometry("800x1200")
 	root.resizable(False, False)
 	root.configure(background="#f4f6f8")
 
