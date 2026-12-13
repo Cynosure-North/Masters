@@ -40,7 +40,7 @@ class Phase2:
 		with open(file_path, 'w') as file:
 			file.write(json.dumps(result))
 		if self.pipe:
-			self.pipe.put(str(file_path.with_suffix(".txt")))
+			self.pipe.send(str(file_path.with_suffix(".txt")))
 
 		print(f"saved {file_path}")
 
@@ -70,7 +70,7 @@ class Phase2:
 								 highlightbackground="red", highlightthickness=20)
 
 				elif step == "tlx":
-					target_text.config(text="Please complete the questionnaire on paper"
+					target_text.config(text="Please complete the questionnaire on paper\n"
 											"press the left pedal button when you're done\n"
 											f"({(stage_index+2)//2}/{len(stages)//2})",
 								 highlightbackground="red", highlightthickness=20)
@@ -110,7 +110,7 @@ class Phase2:
 			if not in_step:
 
 				if self.pipe:
-					self.pipe.put("start")
+					self.pipe.send("start")
 
 				in_step = True
 				stage_end_time = dt.datetime.now() + dt.timedelta(seconds=self.duration_seconds)
@@ -133,8 +133,7 @@ class Phase2:
 				return
 
 			# check if they're reasonably close to the end (to somewhat prevent accidental presses)
-			if current_quote is not None and \
-			len(tk_typed_text.get()) > 0.4 * len(current_quote):
+			if current_quote is not None:
 				next_quote()
 
 
@@ -147,7 +146,10 @@ class Phase2:
 			release_jobs.pop(code, None)
 
 		def on_key_press(event: tk.Event) -> None:
-			nonlocal tk_typed_text
+			nonlocal tk_typed_text, in_step
+
+			if not in_step:
+				return
 
 			code = event.keycode
 
@@ -184,9 +186,9 @@ class Phase2:
 			window.bind("2", on_middle_pedal_button)
 			window.bind("3", on_right_pedal_button)
 
-			window.bind("<F13>", on_right_pedal_button)
+			window.bind("<F14>", on_right_pedal_button)
 			window.bind("<F15>", on_left_pedal_button)
-			window.bind("<F14>", on_middle_pedal_button)
+			window.bind("<F13>", on_middle_pedal_button)
 			window.bind("<KeyPress>", on_key_press)
 			window.bind("<KeyRelease>", on_key_release)
 
@@ -227,10 +229,10 @@ class Phase2:
 		window.grid_columnconfigure(0, weight=1)
 
 		target_text = tk.Label(window, text="Press the left pedal button when you're ready to start",
-							   font=("Helvetica", 64, "bold"), wraplength=1500, justify="center",
+							   font=("Helvetica", 48, "bold"), wraplength=1200, justify="center",
 							   highlightbackground="red", highlightthickness=20)
-		typed_text = tk.Label(window, textvariable=tk_typed_text, font=("Helvetica", 64, "bold"),
-							  wraplength=1500, justify="center")
+		typed_text = tk.Label(window, textvariable=tk_typed_text, font=("Helvetica", 48, "bold"),
+							  wraplength=1200, justify="center")
 		target_text.grid(row=0, column=0, sticky="nsew")
 		typed_text.grid(row=1, column=0, sticky="nsew")
 
@@ -240,7 +242,9 @@ class Phase2:
 		window.mainloop()
 
 if __name__ == "__main__":
-	Phase2(None, Path(__file__).parent / "data" / "test", 
+	output_dir = Path(__file__).parent / "data" / "test"
+	output_dir.mkdir(exist_ok=True, parents=True)
+	Phase2(None, output_dir, 
 			["To live is the rarest thing in the world. Most people exist, that is all",
 			"Live in the sunshine, swim the sea, drink the wild air",
 			"Success usually comes to those who are too busy to be looking for it",

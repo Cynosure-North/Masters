@@ -5,6 +5,7 @@ import multiprocessing as mp
 from optitrack_interface import OptiTrackRecorder
 from consent import main as consent_screen
 from phase_1 import Phase1
+from phase_2 import Phase2
 from interview import main as record_interview
 
 PHASE = 2
@@ -20,7 +21,7 @@ def consent(participant_dir):
 	consent = consent_screen() 
 	if consent is None:
 		print("Consent was not submitted. The experiment will not start.")
-		return
+		return False
 
 	ok_with_dataset, ok_with_quotes = consent
 
@@ -29,13 +30,16 @@ def consent(participant_dir):
 	if not ok_with_quotes:
 		(participant_dir / "no_quotes").touch()
 
+	return True
+
 def main():
 	parent = Path(Path(__file__).parent.parent / "Data" / f"phase{PHASE}")
 	participant_dir = make_session_directory(parent)
 	with open(Path(__file__).parent / "data" / "phrases.txt") as f:
 		quotes = f.read().splitlines()
 
-	consent(participant_dir)
+	if not consent(participant_dir):
+		return
 
 	if PHASE == 1:
 		recv, send = mp.Pipe(duplex=False)
@@ -69,18 +73,6 @@ def main():
 		recorder_process.start()
 		phase_process.start()
 
-		try:
-			record_interview(participant_dir)	# Computer has no mic
-		finally:
-			send.send("stop")
-			recorder_process.join(2)
-			if recorder_process.is_alive():
-				recorder_process.terminate()
-				recorder_process.join()
-
-			if phase_process.is_alive():
-				phase_process.terminate()
-				phase_process.join()
 
 		
 if __name__ == "__main__":
