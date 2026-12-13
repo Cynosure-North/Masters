@@ -66,7 +66,7 @@ def main():
 	elif PHASE == 2:
 		recv, send = mp.Pipe(duplex=False)
 		recorder = OptiTrackRecorder(recv)
-		phase2 = Phase2(send, participant_dir, quotes)
+		phase2 = Phase2(send, participant_dir, quotes, 10)
 
 		recorder_process = mp.Process(target=recorder.start_server)
 		phase_process = mp.Process(target=phase2.run)

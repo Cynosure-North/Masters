@@ -3,6 +3,7 @@ import random
 import tkinter as tk
 from collections.abc import Callable
 from tkinter import ttk
+from screeninfo import get_monitors
 
 
 NASA_TLX_ITEMS = (
@@ -23,9 +24,15 @@ def show_nasa_tlx(window: tk.Misc | None = None) -> dict[str, int]:
 	"""
 	own_window = window is None
 	if window is None:
+		monitors = get_monitors()
+		# first non-primary monitor, falling back to the primary if there's only one
+		target = next((m for m in monitors if not m.is_primary), monitors[0])
+
 		window = tk.Tk()
-		window.title("NASA-TLX")
-		window.attributes('-fullscreen', True)
+		window.geometry(f"{target.width}x{target.height}+{target.x}+{target.y}")
+		window.update_idletasks()          # let the move take effect before going fullscreen
+		window.overrideredirect(True)
+		window.focus_force()      
 
 	if not isinstance(window, (tk.Tk, tk.Toplevel)):
 		raise TypeError("window must be a Tk or Toplevel instance")
@@ -53,16 +60,16 @@ def show_nasa_tlx(window: tk.Misc | None = None) -> dict[str, int]:
 	style.configure("TLX.Page.TFrame", background="#f4f6f8")
 	style.configure("TLX.Card.TFrame", background="#ffffff")
 	style.configure("TLX.Title.TLabel", background="#f4f6f8", foreground="#172b4d",
-				   font=("Segoe UI", 20, "bold"))
+				   font=("Segoe UI", 40, "bold"))
 	style.configure("TLX.Name.TLabel", background="#ffffff", foreground="#172b4d",
-				   font=("Segoe UI", 12, "bold"))
+				   font=("Segoe UI", 32, "bold"))
 	style.configure("TLX.Question.TLabel", background="#ffffff", foreground="#44546a",
-				   font=("Segoe UI", 10))
+				   font=("Segoe UI", 30))
 	style.configure("TLX.Endpoint.TLabel", background="#ffffff", foreground="#44546a",
-				   font=("Segoe UI", 11))
+				   font=("Segoe UI", 26))
 	style.configure("TLX.Value.TLabel", background="#ffffff", foreground="#172b4d",
-				   font=("Segoe UI", 10, "bold"))
-	style.configure("TLX.Card.TButton", font=("Segoe UI", 11, "bold"), padding=(18, 9))
+				   font=("Segoe UI", 26, "bold"))
+	style.configure("TLX.Card.TButton", font=("Segoe UI", 32, "bold"), padding=(18, 9))
 
 	page = ttk.Frame(window, style="TLX.Page.TFrame", padding=(24, 18, 24, 18))
 	page.pack(fill="both", expand=True)
@@ -230,9 +237,15 @@ def show_nasa_tlx_pairwise(window: tk.Misc | None = None) -> dict[str, int]:
 	"""Run all 15 NASA-TLX pairwise comparisons and return choice counts."""
 	own_window = window is None
 	if own_window:
+		monitors = get_monitors()
+		# first non-primary monitor, falling back to the primary if there's only one
+		target = next((m for m in monitors if not m.is_primary), monitors[0])
+
 		window = tk.Tk()
-		window.title("NASA-TLX Pairwise Comparisons")
-		window.attributes('-fullscreen', True)
+		window.geometry(f"{target.width}x{target.height}+{target.x}+{target.y}")
+		window.update_idletasks()          # let the move take effect before going fullscreen
+		window.overrideredirect(True)
+		window.focus_force()      
 
 	if not isinstance(window, (tk.Tk, tk.Toplevel)):
 		raise TypeError("window must be a Tk or Toplevel instance")
@@ -259,10 +272,10 @@ def show_nasa_tlx_pairwise(window: tk.Misc | None = None) -> dict[str, int]:
 	style.configure("TLX.Page.TFrame", background="#f4f6f8")
 	style.configure("TLX.Card.TFrame", background="#ffffff")
 	style.configure("TLX.Title.TLabel", background="#172b4d", foreground="#ffffff",
-				   font=("Segoe UI", 18, "bold"))
+				   font=("Segoe UI", 38, "bold"))
 	style.configure("TLX.Question.TLabel", background="#ffffff", foreground="#172b4d",
-				   font=("Segoe UI", 20))
-	style.configure("TLX.Option.TButton", font=("Segoe UI", 20, "bold"), padding=(18, 16))
+				   font=("Segoe UI", 40))
+	style.configure("TLX.Option.TButton", font=("Segoe UI", 50, "bold"), padding=(18, 16))
 
 	page = ttk.Frame(window, style="TLX.Page.TFrame", padding=(24, 24))
 	page.pack(fill="both", expand=True)
@@ -363,4 +376,4 @@ def jump_scale_to_mouse(scale: tk.Scale, event: tk.Event) -> str:
 # TODO: Aesthetics
 
 if __name__ == "__main__":
-	print(show_nasa_tlx())
+	print(show_nasa_tlx_pairwise())
