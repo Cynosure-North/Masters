@@ -136,7 +136,7 @@ class Phase2:
 
 		middle_pedal_count = 0
 		def on_middle_pedal_button(_event: tk.Event) -> None:
-			nonlocal middle_pedal_count, current_quote, tk_typed_text
+			nonlocal middle_pedal_count, current_quote
 
 			# the middle pedal triggers twice per press
 			middle_pedal_count += 1
@@ -146,6 +146,8 @@ class Phase2:
 
 			if current_quote is not None and len(tk_typed_text.get()) > 2:
 				next_quote()
+			elif not in_step:
+				tk_typed_text.set("")
 
 
 		pressed_keys: set[int] = set()        # use keycode (layout-independent repeat identity)
@@ -158,9 +160,6 @@ class Phase2:
 
 		def on_key_press(event: tk.Event) -> None:
 			nonlocal tk_typed_text, in_step
-
-			if not in_step:
-				return
 
 			code = event.keycode
 
@@ -176,9 +175,9 @@ class Phase2:
 			pressed_keys.add(code)
 
 			if event.char.isalpha() or event.char == " ":
-				self.keyboard_log.append((str(dt.datetime.now().time()), event.char))
+				self.keyboard_log.append((str(dt.datetime.now().time()), event.char.lower()))
 
-				tk_typed_text.set(tk_typed_text.get() + event.char)
+				tk_typed_text.set(tk_typed_text.get() + event.char.lower())
 
 		def on_key_release(event: tk.Event) -> None:
 			code = event.keycode
@@ -196,6 +195,7 @@ class Phase2:
 			window.bind("1", on_left_pedal_button)
 			window.bind("2", on_middle_pedal_button)
 			window.bind("3", on_right_pedal_button)
+			window.bind("<F12>", lambda _event: window.destroy())
 
 			window.bind("<F14>", on_right_pedal_button)
 			window.bind("<F15>", on_left_pedal_button)
@@ -205,6 +205,11 @@ class Phase2:
 
 		def unbind():
 			nonlocal window
+
+			window.unbind("1")
+			window.unbind("2")
+			window.unbind("3")
+			window.unbind("<F12>")
 
 			window.unbind("<F13>")
 			window.unbind("<F15>")
@@ -266,8 +271,8 @@ class Phase2:
 
 		next_step()
 		
-		# for key in ["ctrl", "alt", "windows", "caps lock"]:
-		# 	keyboard.block_key(key)
+		for key in ["ctrl", "alt", "shift", "windows", "caps lock"]:
+			keyboard.block_key(key)
 
 
 		window.mainloop()
