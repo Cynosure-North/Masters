@@ -68,6 +68,10 @@ class OptiTrackRecorder:
 						f"(received={received_frames}, rejected={rejected_frames})")
 					with open(Path(message), 'w') as file:
 						file.write(str(frames))
+						
+						self.frames = []
+						self.received_frames = 0
+						self.rejected_frames = 0
 
 		sys.exit()
 
