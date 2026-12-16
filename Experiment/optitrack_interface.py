@@ -84,7 +84,9 @@ class OptiTrackRecorder:
 					print(
 						f"Saving {len(frames)} frames to {message} "
 						f"(received={received_frames}, rejected={rejected_frames})")
-					print(check_hand_frames(frames).summary)
+					try:
+						print(check_hand_frames(frames).summary)
+					except: pass
 					with open(Path(message), 'w') as file:
 						file.write(str(frames))
 						

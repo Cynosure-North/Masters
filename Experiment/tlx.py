@@ -66,7 +66,7 @@ def show_nasa_tlx(window: tk.Misc | None = None) -> dict[str, int]:
 	style.configure("TLX.Question.TLabel", background="#ffffff", foreground="#44546a",
 				   font=("Segoe UI", 30))
 	style.configure("TLX.Endpoint.TLabel", background="#ffffff", foreground="#44546a",
-				   font=("Segoe UI", 26))
+				   font=("Segoe UI", 30, "bold"))
 	style.configure("TLX.Value.TLabel", background="#ffffff", foreground="#172b4d",
 				   font=("Segoe UI", 26, "bold"))
 	style.configure("TLX.Card.TButton", font=("Segoe UI", 32, "bold"), padding=(18, 9))
@@ -141,15 +141,16 @@ def show_nasa_tlx(window: tk.Misc | None = None) -> dict[str, int]:
 		row = ttk.Frame(card, style="TLX.Card.TFrame")
 		tlx_rows.append(row)
 		row.pack(fill="x", expand=True, pady=(10, 10))
-
+		
+		ttk.Label(row, text=name, style="TLX.Name.TLabel").pack(anchor="w")
+		
 		top = ttk.Frame(row, style="TLX.Card.TFrame")
 		top.pack(fill="x")
-		ttk.Label(top, text=name, style="TLX.Name.TLabel").pack(side="left")
 		value_label = ttk.Label(top, text="No response", style="TLX.Value.TLabel")
 		value_label.pack(side="right")
 		value_labels[name] = value_label
 
-		ttk.Label(row, text=question, style="TLX.Question.TLabel",
+		ttk.Label(top, text=question, style="TLX.Question.TLabel",
 			  wraplength=900, justify="left").pack(anchor="w", pady=(2, 1))
 
 		variable = tk.IntVar(value=-1)
@@ -182,8 +183,8 @@ def show_nasa_tlx(window: tk.Misc | None = None) -> dict[str, int]:
 
 		endpoints = ttk.Frame(row, style="TLX.Card.TFrame")
 		endpoints.pack(fill="x")
-		ttk.Label(endpoints, text=low_label, style="TLX.Endpoint.TLabel").pack(side="left", pady=(10, 0))
-		ttk.Label(endpoints, text=high_label, style="TLX.Endpoint.TLabel").pack(side="right", pady=(10, 0))
+		ttk.Label(endpoints, text=low_label, style="TLX.Endpoint.TLabel").pack(side="left")
+		ttk.Label(endpoints, text=high_label, style="TLX.Endpoint.TLabel").pack(side="right")
 
 
 	status = ttk.Label(card, text="", foreground="#b42318", background="#ffffff",
@@ -376,4 +377,4 @@ def jump_scale_to_mouse(scale: tk.Scale, event: tk.Event) -> str:
 # TODO: Aesthetics
 
 if __name__ == "__main__":
-	print(show_nasa_tlx_pairwise())
+	print(show_nasa_tlx())

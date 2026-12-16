@@ -44,8 +44,6 @@ class Phase2:
 
 		print(f"saved {file_path}")
 
-		self.keyboard_log = []
-
 
 	def run(self) -> None:
 
@@ -85,6 +83,7 @@ class Phase2:
 			if current_quote is not None:
 				self._finish_quote(stage, current_quote, tk_typed_text.get(), time_taken)
 			tk_typed_text.set("")
+			self.keyboard_log = []
 
 			if now >= stage_end_time:
 				next_step()
