@@ -175,7 +175,7 @@ class Phase2:
 			pressed_keys.add(code)
 
 			if event.char.isalpha() or event.char == " ":
-				self.keyboard_log.append((dt.datetime.now().time(), event.char.lower()))
+				self.keyboard_log.append((str(dt.datetime.now().time()), event.char.lower()))
 
 				tk_typed_text.set(tk_typed_text.get() + event.char.lower())
 
