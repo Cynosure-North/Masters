@@ -1,15 +1,18 @@
+# Needed to run the modeo
 torch
 numpy
 scikit-learn
 editdistance
 natnet
 sounddevice
+screeninfo
 
-# Extras, only needed for processing data into a form that can the models train on
-trafilatura
-warcio
-requests
-torchaudio
+# Needed for processing data into a form that can the models train on
+# trafilatura
+# warcio
+# requests
+# torchaudio
+
 
 # Depending on OS
-triton-windowse
+# triton-windowse

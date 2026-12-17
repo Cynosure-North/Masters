@@ -1,11 +1,11 @@
 import datetime as dt
 import random
+import keyboard
 import tkinter as tk
 from pathlib import Path
 import json
-import sys
-sys.path.append(str(Path(__file__).resolve().parent.parent))
-# from Models.Motion.main import init_model
+from screeninfo import get_monitors
+from tlx import show_nasa_tlx, show_nasa_tlx_pairwise
 
 class Phase2:
 	"""Coordinates current folder and quote state for each recording block."""
@@ -40,11 +40,9 @@ class Phase2:
 		with open(file_path, 'w') as file:
 			file.write(json.dumps(result))
 		if self.pipe:
-			self.pipe.put(str(file_path.with_suffix(".txt")))
+			self.pipe.send(str(file_path.with_suffix(".txt")))
 
 		print(f"saved {file_path}")
-
-		self.keyboard_log = []
 
 
 	def run(self) -> None:
@@ -70,10 +68,10 @@ class Phase2:
 								 highlightbackground="red", highlightthickness=20)
 
 				elif step == "tlx":
-					target_text.config(text="Please complete the questionnaire on paper"
-											"press the left pedal button when you're done\n"
-											f"({(stage_index+2)//2}/{len(stages)//2})",
-								 highlightbackground="red", highlightthickness=20)
+					target_text.config(text="Please complete the questionnaire\n"
+										"press the left pedal button when you're ready\n"
+										f"({(stage_index+2)//2}/{len(stages)//2})",
+									 highlightbackground="red", highlightthickness=20)
 
 
 		def next_quote() -> None:
@@ -85,16 +83,21 @@ class Phase2:
 			if current_quote is not None:
 				self._finish_quote(stage, current_quote, tk_typed_text.get(), time_taken)
 			tk_typed_text.set("")
+			self.keyboard_log = []
 
 			if now >= stage_end_time:
 				next_step()
 			else:
-				current_quote = random.choice(self.quote_bank)
+				current_quote = random.choice(self.quote_bank).lower()
 
 				start_time = now
 				target_text.config(text=current_quote, highlightthickness=0)
 
 		def end_of_experiment():
+			tlx_values = show_nasa_tlx_pairwise(window)
+			(self.root_dir / "tlx_pairwise.json").write_text(json.dumps(tlx_values, indent=2))
+			print(f"saved TLX results to {'tlx_pairwise.json'}")
+
 			print(f"\nExperiment completed. Files saved under: {self.root_dir}")
 
 			target_text.config(text="Experiment completed\n\nThank you for participating",
@@ -110,7 +113,7 @@ class Phase2:
 			if not in_step:
 
 				if self.pipe:
-					self.pipe.put("start")
+					self.pipe.send("start")
 
 				in_step = True
 				stage_end_time = dt.datetime.now() + dt.timedelta(seconds=self.duration_seconds)
@@ -118,6 +121,13 @@ class Phase2:
 				if step == "typing":
 					next_quote()
 				else:
+					unbind()
+					if tlx_values := show_nasa_tlx(window):
+						stage_dir = self.root_dir / stage
+						stage_dir.mkdir(parents=True, exist_ok=True)
+						(stage_dir / "tlx.json").write_text(json.dumps(tlx_values, indent=2))
+						print(f"saved TLX results to {stage_dir / 'tlx.json'}")
+					bind()
 					next_step()
 
 		def on_right_pedal_button(_event: tk.Event) -> None:
@@ -125,17 +135,18 @@ class Phase2:
 
 		middle_pedal_count = 0
 		def on_middle_pedal_button(_event: tk.Event) -> None:
-			nonlocal middle_pedal_count, current_quote, tk_typed_text
+			nonlocal middle_pedal_count, current_quote
 
 			# the middle pedal triggers twice per press
 			middle_pedal_count += 1
 			if middle_pedal_count % 2 == 1:
 				return
 
-			# check if they're reasonably close to the end (to somewhat prevent accidental presses)
-			if current_quote is not None and \
-			len(tk_typed_text.get()) > 0.4 * len(current_quote):
+
+			if current_quote is not None and len(tk_typed_text.get()) > 2:
 				next_quote()
+			elif not in_step:
+				tk_typed_text.set("")
 
 
 		pressed_keys: set[int] = set()        # use keycode (layout-independent repeat identity)
@@ -147,7 +158,7 @@ class Phase2:
 			release_jobs.pop(code, None)
 
 		def on_key_press(event: tk.Event) -> None:
-			nonlocal tk_typed_text
+			nonlocal tk_typed_text, in_step
 
 			code = event.keycode
 
@@ -163,9 +174,9 @@ class Phase2:
 			pressed_keys.add(code)
 
 			if event.char.isalpha() or event.char == " ":
-				self.keyboard_log.append((str(dt.datetime.now().time()), event.char))
+				self.keyboard_log.append((str(dt.datetime.now().time()), event.char.lower()))
 
-				tk_typed_text.set(tk_typed_text.get() + event.char)
+				tk_typed_text.set(tk_typed_text.get() + event.char.lower())
 
 		def on_key_release(event: tk.Event) -> None:
 			code = event.keycode
@@ -183,15 +194,21 @@ class Phase2:
 			window.bind("1", on_left_pedal_button)
 			window.bind("2", on_middle_pedal_button)
 			window.bind("3", on_right_pedal_button)
+			window.bind("<F12>", lambda _event: window.destroy())
 
-			window.bind("<F13>", on_right_pedal_button)
+			window.bind("<F14>", on_right_pedal_button)
 			window.bind("<F15>", on_left_pedal_button)
-			window.bind("<F14>", on_middle_pedal_button)
+			window.bind("<F13>", on_middle_pedal_button)
 			window.bind("<KeyPress>", on_key_press)
 			window.bind("<KeyRelease>", on_key_release)
 
 		def unbind():
 			nonlocal window
+
+			window.unbind("1")
+			window.unbind("2")
+			window.unbind("3")
+			window.unbind("<F12>")
 
 			window.unbind("<F13>")
 			window.unbind("<F15>")
@@ -216,8 +233,16 @@ class Phase2:
 		start_time = dt.datetime.now()
 		stage_end_time = dt.datetime.now() + dt.timedelta(seconds=self.duration_seconds)
 
+		monitors = get_monitors()
+		# first non-primary monitor, falling back to the primary if there's only one
+		target = next((m for m in monitors if not m.is_primary), monitors[0])
+
 		window = tk.Tk()
-		window.attributes('-fullscreen', True)
+		window.geometry(f"{target.width}x{target.height}+{target.x}+{target.y}")
+		window.update_idletasks()          # let the move take effect before going fullscreen
+		window.overrideredirect(True)
+		window.focus_force()               # so the pedal/keyboard bindings receive events
+
 		bind()
 
 		tk_typed_text = tk.StringVar()
@@ -227,23 +252,39 @@ class Phase2:
 		window.grid_columnconfigure(0, weight=1)
 
 		target_text = tk.Label(window, text="Press the left pedal button when you're ready to start",
-							   font=("Helvetica", 64, "bold"), wraplength=1500, justify="center",
+							   font=("Helvetica", 128, "bold"), justify="center",
 							   highlightbackground="red", highlightthickness=20)
-		typed_text = tk.Label(window, textvariable=tk_typed_text, font=("Helvetica", 64, "bold"),
-							  wraplength=1500, justify="center")
+		typed_text = tk.Label(window, textvariable=tk_typed_text, font=("Helvetica", 128, "bold"),
+							  justify="center")
 		target_text.grid(row=0, column=0, sticky="nsew")
 		typed_text.grid(row=1, column=0, sticky="nsew")
 
+		def update_wraplength(label: tk.Label, _event: tk.Event) -> None:
+			highlight = int(str(label.cget("highlightthickness") or 0))
+			border = int(str(label.cget("borderwidth") or 0))
+			available_width = max(1, label.winfo_width() - 2 * (highlight + border))
+			label.configure(wraplength=available_width)
+
+		target_text.bind("<Configure>", lambda event: update_wraplength(target_text, event), add=True)
+		typed_text.bind("<Configure>", lambda event: update_wraplength(typed_text, event), add=True)
+
 		next_step()
+		
+		for key in ["ctrl", "alt", "shift", "windows", "caps lock"]:
+			keyboard.block_key(key)
 
 
 		window.mainloop()
 
 if __name__ == "__main__":
-	Phase2(None, Path(__file__).parent / "data" / "test", 
+	output_dir = Path(__file__).parent / "data" / "test"
+	output_dir.mkdir(exist_ok=True, parents=True)
+	Phase2(None, output_dir, 
 			["To live is the rarest thing in the world. Most people exist, that is all",
 			"Live in the sunshine, swim the sea, drink the wild air",
 			"Success usually comes to those who are too busy to be looking for it",
 			"You know you're in love when you can't fall asleep because reality is finally better than your dreams"],
-			0.5).run()
+			0.2).run()
 	
+	
+# TODO: Add requirements and phrase bank to git (they're not appearing on my laptop)
