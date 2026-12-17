@@ -500,7 +500,3 @@ def principal_curvature_frame(point: np.ndarray, surface):
 		principal_v = np.asarray(surface.rotation[:, 1], dtype=np.float32)
 		return normal, principal_u, principal_v, curvatures[0], curvatures[1]
 	return normal, tangent_u, tangent_v, curvatures[0], curvatures[1]
-
-# TODO: I'll want to fit a shape from finger positions at the point of contact
-# TODO: I'll need a parser for the raw dataframes
-# TODO: I'll need to write an overall runner

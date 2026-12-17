@@ -18,7 +18,7 @@ class Phase2:
 
 		self.keyboard_log = []
 
-	def _finish_quote(self, stage, quote, final_text, time_taken):
+	def _finish_quote(self, stage, quote, final_text, time_taken, start_time):
 		def unique_path(pth):
 			if not pth.exists():
 				return pth
@@ -30,6 +30,7 @@ class Phase2:
 
 		result = {
 			"quote": quote,
+			"start_time": start_time,
 			"time_taken": time_taken,
 			"final_text": final_text,
 			"keyboard_log": self.keyboard_log }
@@ -81,7 +82,7 @@ class Phase2:
 			time_taken = (now - start_time).total_seconds()
 
 			if current_quote is not None:
-				self._finish_quote(stage, current_quote, tk_typed_text.get(), time_taken)
+				self._finish_quote(stage, current_quote, tk_typed_text.get(), time_taken, start_time)
 			tk_typed_text.set("")
 			self.keyboard_log = []
 
@@ -174,7 +175,7 @@ class Phase2:
 			pressed_keys.add(code)
 
 			if event.char.isalpha() or event.char == " ":
-				self.keyboard_log.append((str(dt.datetime.now().time()), event.char.lower()))
+				self.keyboard_log.append((dt.datetime.now().time(), event.char.lower()))
 
 				tk_typed_text.set(tk_typed_text.get() + event.char.lower())
 
@@ -286,5 +287,3 @@ if __name__ == "__main__":
 			"You know you're in love when you can't fall asleep because reality is finally better than your dreams"],
 			0.2).run()
 	
-	
-# TODO: Add requirements and phrase bank to git (they're not appearing on my laptop)

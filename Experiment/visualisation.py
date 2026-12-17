@@ -162,7 +162,7 @@ def vis_raw():
 HANDS = ("left_hand", "right_hand")
 FINGERS = ("thumb", "index", "middle", "ring", "little")
 HAND_COLOURS = {"left_hand": "blue", "right_hand": "red"}
-WRIST_RADIUS = 0.05  # metres
+WRIST_RADIUS = 0.1  # metres
  
 # Rigid bodies in each hand skeleton: 0 = root (wrist), then three bones per finger.
 # Only the root is in world coordinates; every other body is relative to its parent.
@@ -295,7 +295,7 @@ def find_hand_skeletons(frame, description):
  
  
 # ----------------------------------------------------------------------------- viewer
-def vis_dataframes(path=r"C:\Users\optitrack\mno64-masters\Experiment\data\test\test.txt", wrist_radius=WRIST_RADIUS, lengths=distal_lengths):
+def vis_dataframes(path=r"H:\Research_Data\Morgana North(MHIT)\phase2\session_6c44b6ce\legs\elephants are afraid of mice.txt", wrist_radius=WRIST_RADIUS, lengths=distal_lengths):
 	description, record = load_capture(path)
 	frames = [frame for _, frame in record]
 	num_steps = len(frames)

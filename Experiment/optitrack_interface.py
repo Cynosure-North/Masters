@@ -13,7 +13,6 @@ class OptiTrackRecorder:
 
 		self.frames = []
 		self.received_frames = 0
-		self.rejected_frames = 0
 		self.data_description = None
 		self.calibrated_origin = None
 		self._state_lock = None
@@ -45,10 +44,9 @@ class OptiTrackRecorder:
 							with self._state_lock:
 								frames = list(self.frames)
 								received_frames = self.received_frames
-								rejected_frames = self.rejected_frames
 							print(
 								f"Saving {len(frames)} frames to {self.test_path} "
-								f"(received={received_frames}, rejected={rejected_frames})")
+								f"(received={received_frames}")
 							print(check_hand_frames(frames).summary)
 							with open(Path(self.test_path), 'w') as file:
 								file.write(str(frames))
@@ -71,7 +69,6 @@ class OptiTrackRecorder:
 					with self._state_lock:
 						self.frames = []
 						self.received_frames = 0
-						self.rejected_frames = 0
 				elif message == "stop":	# End session
 					break
 				elif message == "reset":	# recalibrate for a new surface
@@ -80,10 +77,9 @@ class OptiTrackRecorder:
 					with self._state_lock:
 						frames = list(self.frames)
 						received_frames = self.received_frames
-						rejected_frames = self.rejected_frames
 					print(
 						f"Saving {len(frames)} frames to {message} "
-						f"(received={received_frames}, rejected={rejected_frames})")
+						f"(received={received_frames}")
 					try:
 						print(check_hand_frames(frames).summary)
 					except: pass
@@ -92,7 +88,6 @@ class OptiTrackRecorder:
 						
 						self.frames = []
 						self.received_frames = 0
-						self.rejected_frames = 0
 
 		sys.exit()
 
@@ -103,9 +98,6 @@ class OptiTrackRecorder:
 	def receive_new_frame(self, data_frame: DataFrame):
 		with self._state_lock:
 			self.received_frames += 1
-			if self.data_description is None:
-				self.rejected_frames += 1
-				return
 			self.frames.append((dt.datetime.now(), data_frame))
 
 			# frame = frame_point_array(data_frame, self.data_description, self.calibrated_origin)
@@ -120,8 +112,6 @@ class OptiTrackRecorder:
 
 			# 	if self.test:
 			# 		print(parse_test(frame))
-			# else:
-			# 	self.rejected_frames += 1
 				
 
 if __name__ == "__main__":

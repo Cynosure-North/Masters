@@ -279,7 +279,7 @@ def main(train_path_=None, validation_path_=None, test_path_=None, save_path_=No
 		save_path = save_path.with_stem(f"{save_path.stem}_{variant}")
 
 		if "simple" in variant:
-			model = instantiate_model(save_path, input_size=3)
+			model = instantiate_model(save_path, input_size=4)
 		else:
 			# Input is [uv, normal, tangent vectors, principal curvatures, compressibility] instead of [x, y]
 			model = instantiate_model(save_path, input_size=16, num_layers=3)

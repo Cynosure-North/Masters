@@ -264,4 +264,4 @@ if __name__ == "__main__":
  
 
 # TODO: linear regressions, ANOVAs
-# Stretch: Areas of greatest difficulty, map of gaussians of key locations
+# Stretch: Areas of greatest difficulty, map of gaussians of key locations (may be easier to do based on qualitative)

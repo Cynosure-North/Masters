@@ -388,10 +388,13 @@ def test():
 	language_model = LLM.instantiate_model(llm_path)
 	beam_searcher = BeamSearcher(language_model)
 	for ctc, expected_text in zip(ctc_sequences, texts):
+		pbs = prefix_beam_search(ctc, beam_searcher, beam_width=100)
+		ed = editdistance.eval(pbs, expected_text)
 		print()
-		print(f"My PBS:        {prefix_beam_search(ctc, beam_searcher, beam_width=100)}")
-		print(f"Greedy Decode: {greedy_decoder(ctc)}")
-		print(f"Reference:     {expected_text}")
+		print(f"My Prefix Beam Search: {pbs}")
+		print(f"Greedy decoder:        {greedy_decoder(ctc)}")
+		print(f"Reference text:        {expected_text}")
+		print(f"PBS-ref edit distance: {ed:>2g}/{len(expected_text):<3g} = {ed/len(expected_text):.4f}")
 	
 
 if __name__ == "__main__":

@@ -65,6 +65,9 @@ def file_generator(data_folder):
 						# Catches 0-length records
 						# print(f"Zero length record: {f}")
 						continue
+					if len(frames) < 10:
+						# There are a handful of ultra short frames, idk why. Skip those
+						continue
 
 					frames = np.delete(frames, [0, 1, 7, 8], axis=1)
 
@@ -74,6 +77,7 @@ def file_generator(data_folder):
 						out.append(frames)
 				return out
 
+			# TODO: There are no calibrations for phase 2
 			calibrations = parse(calibration_files, filename=False)
 			sentences = parse(sentence_files)
 
@@ -234,3 +238,245 @@ if __name__ == "__main__":
 # session_c562cfdc - all points in a line
 # session_f81263ce
 # session_fce7566b - left hand at weird angle (could help overfitting?)
+
+####################################
+
+def dataframe_parser(path):
+	"""Return per-frame landmarks and angles; accept wrist markers within 15 cm opposite the fingers."""
+	import importlib.util
+	import pandas as pd
+
+	visualisation_path = Path(__file__).resolve().parent.parent / "Experiment" / "visualisation.py"
+	spec = importlib.util.spec_from_file_location("experiment_visualisation", visualisation_path)
+	if spec is None or spec.loader is None:
+		raise ImportError(f"Unable to load visualisation helpers from {visualisation_path}")
+	visualisation = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(visualisation)
+
+	description, records = visualisation.load_capture(path)
+	columns = ["frame_number", "timestamp"]
+	for hand in visualisation.HANDS:
+		columns.extend(f"{hand}_{point}_{axis}" for point in ("wrist", "root") for axis in "xyz")
+		for finger in visualisation.FINGERS:
+			columns.extend(
+				f"{hand}_{finger}_{point}_{axis}"
+				for point in ("knuckle", "fingertip")
+				for axis in "xyz"
+			)
+			columns.append(f"{hand}_{finger}_angle_rad")
+
+	rows = []
+	for frame_index, (timestamp, frame) in enumerate(records):
+		row = {column: np.nan for column in columns}
+		row["frame_number"] = getattr(getattr(frame, "prefix", None), "frame_number", frame_index)
+		row["timestamp"] = timestamp
+		for hand, skeleton in visualisation.find_hand_skeletons(frame, description).items():
+			if skeleton is None or len(skeleton.rigid_bodies) <= 15:
+				continue
+
+			rigid_bodies = skeleton.rigid_bodies
+			if not rigid_bodies[0].tracking_valid:
+				continue
+
+			root = np.asarray(rigid_bodies[0].pos, dtype=float)
+			root_rotation = visualisation.quat_to_matrix(rigid_bodies[0].rot)
+			for axis, coordinate in zip("xyz", root):
+				row[f"{hand}_root_{axis}"] = coordinate
+
+			fingertips = visualisation.fingertips_from_skeleton(skeleton, hand)
+			hand_direction = np.mean(fingertips - root, axis=0)
+			markers = np.asarray(frame.unlabeled_marker_pos, dtype=float)
+			wrist = None
+			if len(markers) and np.linalg.norm(hand_direction):
+				marker_vectors = markers - root
+				distances = np.linalg.norm(marker_vectors, axis=1)
+				opposite_to_fingers = marker_vectors @ hand_direction < 0
+				valid_markers = (distances <= 0.15) & opposite_to_fingers
+				if np.any(valid_markers):
+					valid_indices = np.flatnonzero(valid_markers)
+					wrist = markers[valid_indices[np.argmin(distances[valid_indices])]]
+
+			if wrist is not None:
+				for axis, coordinate in zip("xyz", wrist):
+					row[f"{hand}_wrist_{axis}"] = coordinate
+
+			for finger, fingertip in zip(visualisation.FINGERS, fingertips):
+				chain = visualisation.FINGER_CHAINS[finger]
+				position = root
+				rotation = root_rotation
+				knuckle = None
+				for bone_index in chain:
+					bone = rigid_bodies[bone_index]
+					position = position + rotation @ np.asarray(bone.pos, dtype=float)
+					rotation = rotation @ visualisation.quat_to_matrix(bone.rot)
+					if bone_index == chain[0]:
+						knuckle = position
+
+				for point, coordinates in (("knuckle", knuckle), ("fingertip", fingertip)):
+					for axis, coordinate in zip("xyz", coordinates):
+						row[f"{hand}_{finger}_{point}_{axis}"] = coordinate
+
+				if wrist is not None:
+					wrist_to_root = root - wrist
+					root_to_knuckle = knuckle - root
+					lengths = np.linalg.norm(wrist_to_root) * np.linalg.norm(root_to_knuckle)
+					if lengths:
+						cosine = np.dot(wrist_to_root, root_to_knuckle) / lengths
+						row[f"{hand}_{finger}_angle_rad"] = np.arccos(np.clip(cosine, -1.0, 1.0))
+
+		rows.append(row)
+
+	return pd.DataFrame(rows, columns=columns)
+
+def correlate_keyboard_contacting_frames(fingertip_positions, keystroke_log):
+	"""Match in-range keypresses to frames; return rows, matched text, and omitted-key count."""
+	import datetime as dt
+	import pandas as pd
+
+	if not isinstance(fingertip_positions, pd.DataFrame):
+		raise TypeError("fingertip_positions must be a pandas DataFrame")
+	if "timestamp" not in fingertip_positions.columns:
+		raise ValueError("fingertip_positions must have a 'timestamp' column")
+	if keystroke_log is None:
+		raise TypeError("keystroke_log must be an iterable of (timestamp, character) pairs")
+
+	presses = list(keystroke_log)
+	for index, press in enumerate(presses):
+		if not isinstance(press, (tuple, list)) or len(press) != 2:
+			raise ValueError(f"keystroke_log entry {index} must be a (timestamp, character) pair")
+		if not isinstance(press[1], str):
+			raise TypeError(f"keystroke_log entry {index} has a non-string character")
+
+	frame_columns = list(fingertip_positions.columns)
+	result_columns = ["keystroke_timestamp", "character"] + [
+		column for column in frame_columns if column not in {"keystroke_timestamp", "character"}
+	]
+	if fingertip_positions.empty or not presses:
+		return pd.DataFrame(columns=result_columns), "", len(presses)
+
+	def parse_timestamp(value):
+		missing = pd.isna(value)
+		if isinstance(missing, (bool, np.bool_)) and missing:
+			raise ValueError("timestamps cannot be missing")
+		if isinstance(value, np.datetime64):
+			value = pd.Timestamp(value).to_pydatetime()
+		if isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, (bool, np.bool_)):
+			value = float(value)
+			if not np.isfinite(value):
+				raise ValueError(f"invalid numeric timestamp: {value!r}")
+			return value
+		if isinstance(value, dt.datetime):
+			return value
+		if isinstance(value, dt.time):
+			return value
+		if isinstance(value, str):
+			try:
+				return dt.datetime.fromisoformat(value)
+			except ValueError:
+				try:
+					return dt.time.fromisoformat(value)
+				except ValueError as error:
+					raise ValueError(f"invalid timestamp: {value!r}") from error
+		raise TypeError(f"unsupported timestamp type: {type(value).__name__}")
+
+	frame_stamps = [parse_timestamp(value) for value in fingertip_positions["timestamp"]]
+	key_stamps = [parse_timestamp(timestamp) for timestamp, _ in presses]
+	frame_numeric = all(isinstance(value, float) for value in frame_stamps)
+	keys_numeric = all(isinstance(value, float) for value in key_stamps)
+
+	if frame_numeric and keys_numeric:
+		frame_times = frame_stamps
+		key_times = key_stamps
+	elif frame_numeric or keys_numeric:
+		raise ValueError("frame and keystroke timestamps must use compatible numeric or clock formats")
+	else:
+		frame_has_date = any(isinstance(value, dt.datetime) for value in frame_stamps)
+
+		def as_time(value):
+			return value.time() if isinstance(value, dt.datetime) else value
+
+		if frame_has_date:
+			reference = next(value for value in frame_stamps if isinstance(value, dt.datetime))
+			frame_datetimes = [
+				value if isinstance(value, dt.datetime) else dt.datetime.combine(reference.date(), value)
+				for value in frame_stamps
+			]
+		else:
+			base_date = dt.date(2000, 1, 1)
+			frame_datetimes = []
+			day_offset = 0
+			previous_seconds = None
+			for value in frame_stamps:
+				clock = as_time(value)
+				seconds = clock.hour * 3600 + clock.minute * 60 + clock.second + clock.microsecond / 1_000_000
+				if previous_seconds is not None and previous_seconds - seconds > 12 * 3600:
+					day_offset += 1
+				frame_datetimes.append(
+					dt.datetime.combine(base_date + dt.timedelta(days=day_offset), clock)
+				)
+				previous_seconds = seconds
+			reference = frame_datetimes[0]
+
+		def datetime_microseconds(value):
+			if value.utcoffset() is not None:
+				value = value.astimezone(dt.timezone.utc).replace(tzinfo=None)
+			seconds = (
+				value.toordinal() * 86400
+				+ value.hour * 3600
+				+ value.minute * 60
+				+ value.second
+			)
+			return seconds * 1_000_000 + value.microsecond
+
+		frame_times = [datetime_microseconds(value) for value in frame_datetimes]
+		frame_start, frame_end = min(frame_times), max(frame_times)
+		date_start = min(value.date() for value in frame_datetimes) - dt.timedelta(days=1)
+		date_end = max(value.date() for value in frame_datetimes) + dt.timedelta(days=1)
+		reference_timezone = reference.tzinfo
+		key_times = []
+		for stamp in key_stamps:
+			if isinstance(stamp, dt.datetime) and frame_has_date:
+				key_times.append(datetime_microseconds(stamp))
+				continue
+
+			clock = as_time(stamp)
+			if clock.tzinfo is None and reference_timezone is not None:
+				clock = clock.replace(tzinfo=reference_timezone)
+			candidates = []
+			candidate_date = date_start
+			while candidate_date <= date_end:
+				candidates.append(datetime_microseconds(dt.datetime.combine(candidate_date, clock)))
+				candidate_date += dt.timedelta(days=1)
+
+			midpoint = (frame_start + frame_end) // 2
+			key_times.append(min(
+				candidates,
+				key=lambda value: (
+					max(frame_start - value, 0, value - frame_end),
+					abs(value - midpoint),
+				),
+			))
+
+	matched_rows = []
+	matched_characters = []
+	frame_start, frame_end = min(frame_times), max(frame_times)
+	for (original_timestamp, character), timestamp in zip(presses, key_times):
+		if timestamp < frame_start or timestamp > frame_end:
+			continue
+		frame_index = min(range(len(frame_times)), key=lambda index: abs(frame_times[index] - timestamp))
+		row = fingertip_positions.iloc[frame_index].to_dict()
+		row["keystroke_timestamp"] = original_timestamp
+		row["character"] = character
+		matched_rows.append(row)
+		matched_characters.append(character)
+
+	return (
+		pd.DataFrame(matched_rows, columns=result_columns),
+		"".join(matched_characters),
+		len(presses) - len(matched_rows),
+	)
+
+####################################
+
+# TODO: I'll want to fit a shape from finger positions at the point of contact
+# TODO: I'll want to filter out the samples in which people were clearly practicing/messing with the keyboard

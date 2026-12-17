@@ -374,7 +374,5 @@ def jump_scale_to_mouse(scale: tk.Scale, event: tk.Event) -> str:
 	# Stop Tk's default Scale binding from continuing the click/drag operation.
 	return "break"
 
-# TODO: Aesthetics
-
 if __name__ == "__main__":
 	print(show_nasa_tlx())

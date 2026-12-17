@@ -6,13 +6,12 @@ editdistance
 natnet
 sounddevice
 screeninfo
+triton-windows # Depending on OS
 
 # Needed for processing data into a form that can the models train on
-# trafilatura
-# warcio
-# requests
-# torchaudio
-
-
-# Depending on OS
-# triton-windowse
+trafilatura
+warcio
+requests
+torchaudio
+pandas
+matplotlib

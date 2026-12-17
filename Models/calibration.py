@@ -14,7 +14,6 @@ class Hand:
 	rest_point: np.ndarray	# Average hand position in 3d space during calibration (where on the surface to put the keyboard)
 	rest_uv: np.ndarray	# Average hand position on the surface surface during calibration
 
-
 def _finger_spread(frames):
 	"""Return a spread score for each frame."""
 	wrist = frames[..., 2, :]
@@ -208,3 +207,10 @@ def calibrate_hand(calibration_sequences: list[np.ndarray], surface: str) -> Han
 		rest_point, rest_uv = _rest_values(reference_hand_position, shape_fit)
 			
 		return Hand(shape_fit, 0, rest_point, rest_uv)
+
+def simple_calibration(contact_points: list[np.ndarray]) -> Hand:
+	shape_fit = _fit_floor(contact_points)	# Takes all of the fingertip positions
+	reference_point = np.mean(contact_points, axis=0)
+	rest_point, rest_uv = _rest_values(reference_point, shape_fit)
+
+	return Hand(shape_fit, 0, rest_point, rest_uv)
