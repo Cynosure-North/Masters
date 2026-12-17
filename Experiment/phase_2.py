@@ -18,7 +18,7 @@ class Phase2:
 
 		self.keyboard_log = []
 
-	def _finish_quote(self, stage, quote, final_text, time_taken, start_time):
+	def _finish_quote(self, stage, quote, final_text, time_taken):
 		def unique_path(pth):
 			if not pth.exists():
 				return pth
@@ -30,7 +30,6 @@ class Phase2:
 
 		result = {
 			"quote": quote,
-			"start_time": start_time,
 			"time_taken": time_taken,
 			"final_text": final_text,
 			"keyboard_log": self.keyboard_log }
@@ -82,7 +81,7 @@ class Phase2:
 			time_taken = (now - start_time).total_seconds()
 
 			if current_quote is not None:
-				self._finish_quote(stage, current_quote, tk_typed_text.get(), time_taken, start_time)
+				self._finish_quote(stage, current_quote, tk_typed_text.get(), time_taken)
 			tk_typed_text.set("")
 			self.keyboard_log = []
 
@@ -175,7 +174,7 @@ class Phase2:
 			pressed_keys.add(code)
 
 			if event.char.isalpha() or event.char == " ":
-				self.keyboard_log.append((dt.datetime.now().time(), event.char.lower()))
+				self.keyboard_log.append((str(dt.datetime.now().time()), event.char.lower()))
 
 				tk_typed_text.set(tk_typed_text.get() + event.char.lower())
 
