@@ -168,7 +168,8 @@ def main():
 			**loader_kwargs)
 		TCN.test_model(tcn, loader)
 
-		beam_searcher = BeamSearcher(llm_path)
+		import LLM
+		beam_searcher = BeamSearcher(LLM.instantiate_model(llm_path))
 		print("######### Testing TCN with CTC prefix beam search")
 
 		incorrect_chars = 0
@@ -184,9 +185,10 @@ def main():
 				for sample_logits, label, target_length in zip(
 					logits, labels, target_lengths,):
 
-					sample_logits = sample_logits.cpu().tolist()
+					sample_log_probabilities = torch.log_softmax(
+						sample_logits, dim=-1).cpu().tolist()
 					predicted_text = prefix_beam_search(
-						sample_logits,
+						sample_log_probabilities,
 						beam_searcher)
 					expected_text = "".join(chars[token] for token in label.tolist())
 

@@ -85,23 +85,19 @@ class CharacterLanguageModel(nn.Module):
 	def _ids(self, text):
 		return [self._character_ids[character] for character in text]
 
-	def get_word_probabilities(self, texts, *, use_cache=True):
+	def get_word_log_probabilities(self, texts, *, use_cache=True):
+		"""Return length-normalized conditional word log probabilities."""
 		if isinstance(texts, str):
 			texts = [texts]
 		results = []
+		self.eval()
 		for original_text in texts:
-
 			text = self.filter_text(original_text)
 			if not text:
-				results.append(0.0)
+				results.append(-math.inf)
 				continue
 
 			prefix, word = text.rsplit(" ", 1) if " " in text else ("", text)
-			if not (self.UK.check(word) or self.US.check(word)):
-				# print(f"Invalid word: '{word}'")
-				results.append(0.0)
-				continue
-
 			if use_cache and text in self._score_cache:
 				score = self._score_cache.pop(text)
 				self._score_cache[text] = score
@@ -114,17 +110,22 @@ class CharacterLanguageModel(nn.Module):
 
 			with torch.inference_mode(), self._autocast():
 				logits, hidden = self.forward(input_ids)
-				log_probability = 0.0
-				next_logits = logits[0, -1]
+				next_log_probs = F.log_softmax(logits[0, -1].float(), dim=-1)
+				log_likelihood = 0.0
 				for target in targets:
-					log_probability += math.exp(F.softmax(next_logits.float(), dim=-1)[target].item())
+					log_likelihood += next_log_probs[target].item()
 					token = torch.tensor([[target]], dtype=torch.long, device=self.device)
 					next_logits, hidden = self.forward(token, hidden)
-					next_logits = next_logits[0, -1]
+					next_log_probs = F.log_softmax(
+						next_logits[0, -1].float(), dim=-1)
 
-			odds = log_probability / len(targets)
-			score = odds / (1 + odds)
-			self._score_cache[text] = score
+			if self.UK.check(word) or self.US.check(word):
+				score = log_likelihood / len(targets)
+			else:
+				score = math.log(1e-20)
+
+			if use_cache:
+				self._score_cache[text] = score
 			results.append(score)
 
 		while len(self._score_cache) > self._cache_size:

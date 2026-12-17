@@ -4,8 +4,10 @@
 
 from collections import defaultdict, deque
 import editdistance
+import math
 import re
 import numpy as np
+import torch
 from pathlib import Path
 from torch.utils.data import DataLoader
 import enchant
@@ -20,15 +22,24 @@ char_to_index = {character: index for index, character in enumerate(alphabet)}
 UK = enchant.Dict("en_UK")
 
 
+def _logaddexp(left, right):
+	if left == -math.inf:
+		return right
+	if right == -math.inf:
+		return left
+	maximum = max(left, right)
+	return maximum + math.log1p(math.exp(min(left, right) - maximum))
+
+
 class BeamSearcher:
 	def __init__(self, language_model):
 		if language_model is None:
 			raise ValueError("language_model is required")
 		self.llm = language_model
 
-		self.prev_Pb, self.prev_Pnb = defaultdict(float), defaultdict(float)
-		self.prev_Pb[''] = 1		# Probability of blank character
-		self.prev_Pnb[''] = 0		# Probability of non-blank character
+		self.prev_Pb = defaultdict(lambda: -math.inf)
+		self.prev_Pnb = defaultdict(lambda: -math.inf)
+		self.prev_Pb[''] = 0.0
 		self.previous_prefixes = None
 
 	def incremental_prefix_beam_search(
@@ -36,18 +47,18 @@ class BeamSearcher:
 		ctc,
 		*,
 		beam_width=100,
-		alpha=0.50,
-		beta=10,
+		alpha=1.5,
+		beta=3,
 		prune=0.001,
 		convergence_delay=6
 	):
 		"""
 		Args:
-			ctc (array): The CTC output from the latest frame. Should be a 1D array (alphabet_size + '-')
+			ctc (array): Normalized log probabilities for the latest frame, in decoder alphabet order.
 			beam_width (int): Keep the n most likely candidates at each timestep.
 			alpha (float): The language model weight. Should usually be between 0 and 1.
 			beta (float): The language model compensation term. The higher the 'alpha', the higher the 'beta'.
-			prune (float): Only extend prefixes with chars with an emission probability higher than 'prune'.
+			prune (float): Probability threshold for extending prefixes.
 
 		Returns:
 			string: The decoded CTC output.
@@ -59,11 +70,12 @@ class BeamSearcher:
 
 		pruned_alphabet = [
 			character for character, value in zip(alphabet, ctc)
-			if value > prune
+			if value > math.log(prune)
 		]
 
-		Pb, Pnb = defaultdict(float), defaultdict(float)
-		blank_prob = ctc[-1]
+		Pb = defaultdict(lambda: -math.inf)
+		Pnb = defaultdict(lambda: -math.inf)
+		blank_log_prob = ctc[-1]
 
 		lm_candidates = list(dict.fromkeys(		# Precalculate lm probabilities in batches
 			(prefix + c).strip()
@@ -74,65 +86,78 @@ class BeamSearcher:
 		))
 		lm_log_probabilities = dict(zip(
 			lm_candidates,
-			self.llm.get_word_probabilities(lm_candidates),
+			self.llm.get_word_log_probabilities(lm_candidates),
 		))
+
+		def add_log_score(scores, prefix, score):
+			if score != -math.inf:
+				scores[prefix] = _logaddexp(scores[prefix], score)
 
 		for prefix in self.previous_prefixes[-1]:
 			for c in pruned_alphabet:
-				char_prob = ctc[char_to_index[c]]
+				char_log_prob = ctc[char_to_index[c]]
 				extended = prefix + c
 
 				# Extending with a blank
 				if c == '-':
-					Pb[prefix] += blank_prob * (self.prev_Pb[prefix] + self.prev_Pnb[prefix])
+					prefix_log_prob = _logaddexp(
+						self.prev_Pb[prefix], self.prev_Pnb[prefix])
+					add_log_score(
+						Pb, prefix, blank_log_prob + prefix_log_prob)
 				
 				else:
 					if (not prefix and c == " ") or (prefix and extended[-1] == prefix[-1] == " "):
-						Pnb[prefix] += self.prev_Pnb[prefix]
-						Pb[prefix] += self.prev_Pb[prefix]
+						add_log_score(Pnb, prefix, self.prev_Pnb[prefix])
+						add_log_score(Pb, prefix, self.prev_Pb[prefix])
 						continue
 
 					# Extending with the self.previous character
 					elif prefix and c == prefix[-1]:
-						Pnb[extended] += char_prob * self.prev_Pb[prefix]
-						Pnb[prefix] += char_prob * self.prev_Pnb[prefix]
+						add_log_score(
+							Pnb, extended,
+							char_log_prob + self.prev_Pb[prefix])
+						add_log_score(
+							Pnb, prefix,
+							char_log_prob + self.prev_Pnb[prefix])
 
 					# Extending with space/end character - triggers LM likelihood check
 					elif len(prefix.replace(' ', '')) > 0 and c == ' ':
-						# With a convergence_delay of only a handful of frames I'm unsure how much this can really do
-						lm_prob = lm_log_probabilities[extended.strip()]
-						lm_factor = lm_prob ** alpha if lm_prob != 0 else 0.001
-						# print(f"extended: '{extended}' - {lm_prob} - {lm_factor}")
-						Pnb[extended] += lm_factor * char_prob * (self.prev_Pb[prefix] + self.prev_Pnb[prefix])
+						lm_log_prob = lm_log_probabilities[extended.strip()]
+						prefix_log_prob = _logaddexp(
+							self.prev_Pb[prefix], self.prev_Pnb[prefix])
+						add_log_score(
+							Pnb, extended,
+							char_log_prob + prefix_log_prob + alpha * lm_log_prob)
 					# Extending with any other character
 					else:
-						Pnb[extended] += char_prob * (self.prev_Pb[prefix] + self.prev_Pnb[prefix])
+						prefix_log_prob = _logaddexp(
+							self.prev_Pb[prefix], self.prev_Pnb[prefix])
+						add_log_score(
+							Pnb, extended, char_log_prob + prefix_log_prob)
 
 					# Make use of discarded prefixes if they're available
 					if extended not in self.previous_prefixes[-1]:
-						Pb[extended] += blank_prob * (self.prev_Pb[extended] + self.prev_Pnb[extended])
-						Pnb[extended] += char_prob * self.prev_Pnb[extended]
+						previous_log_prob = _logaddexp(
+							self.prev_Pb[extended], self.prev_Pnb[extended])
+						add_log_score(
+							Pb, extended,
+							blank_log_prob + previous_log_prob)
+						add_log_score(
+							Pnb, extended,
+							char_log_prob + self.prev_Pnb[extended])
 
-		def merge(dict1, dict2):
-			new_dict = {}
-			keys = dict1.keys() | dict2.keys()
-			for key in keys:
-				if key in dict1 and key in dict2:
-					new_dict[key] = dict1[key] + dict2[key]
-				elif key in dict1:
-					new_dict[key] = dict1[key]
-				else:
-					new_dict[key] = dict2[key]
-			return new_dict
-
-		current_prefixes = merge(Pb, Pnb)
+		current_prefixes = {
+			prefix: _logaddexp(Pb[prefix], Pnb[prefix])
+			for prefix in Pb.keys() | Pnb.keys()
+		}
 
 		# if not all([UK.check(word) for word in [x.strip().rsplit(" ", 1)[1] for x in current_prefixes.keys() if " " in x.strip() and x[-1] == " "]]):
 		# 	print(current_prefixes)
 		
 		# Select most probable prefixes
 		word_count = lambda l: re.findall(r'\w+\s', l)
-		scorer = lambda l: current_prefixes[l] * (len(word_count(l)) + 1) ** beta
+		scorer = lambda l: current_prefixes[l] + math.log(
+			(len(word_count(l)) + 1) ** beta)
 		ranked_prefixes = sorted(current_prefixes, key=scorer, reverse=True)
 
 		if convergence_delay == 0:
@@ -152,16 +177,20 @@ class BeamSearcher:
 		# The reason I select prefixes from convergence_delay frames ago is because in the prefixes from
 		# this frame I can't tell when each character was added, so I can't select a stable sub-prefix
 		irrelevance = {}
+		max_log_probability = max(current_prefixes.values())
 		for old_prefix in self.previous_prefixes[0]:
 			score = 0
 			for new_prefix in current_prefixes:
 				levenshtein = editdistance.eval(old_prefix, new_prefix)
-				score += (Pb[new_prefix] + Pnb[new_prefix]) * levenshtein
+				relative_probability = math.exp(
+					current_prefixes[new_prefix] - max_log_probability)
+				score += relative_probability * levenshtein
 			irrelevance[old_prefix] = score * (len(old_prefix) ** beta)
 		converged_prefix = min(irrelevance)
 
 		# Drop dead paths
-		self.prev_Pb, self.prev_Pnb = defaultdict(float), defaultdict(float)
+		self.prev_Pb = defaultdict(lambda: -math.inf)
+		self.prev_Pnb = defaultdict(lambda: -math.inf)
 		for k, v in Pb.items():
 			if k.startswith(converged_prefix):
 				self.prev_Pb[k] = v
@@ -177,9 +206,9 @@ class BeamSearcher:
 
 	def reset(self):
 		self.previous_prefixes = None
-		self.prev_Pb, self.prev_Pnb = defaultdict(float), defaultdict(float)
-		self.prev_Pb[''] = 1
-		self.prev_Pnb[''] = 0
+		self.prev_Pb = defaultdict(lambda: -math.inf)
+		self.prev_Pnb = defaultdict(lambda: -math.inf)
+		self.prev_Pb[''] = 0.0
 
 def prefix_beam_search(ctc, beam_searcher, **kwargs):
 	"""Decode a complete CTC sequence """
@@ -251,7 +280,7 @@ def run_tuning():
 		device = next(tcn.parameters()).device
 		loader_kwargs = {"batch_size": 64, "num_workers": 2, "pin_memory": True}
 		loader = DataLoader(
-			MotionDataset(data_path),
+			MotionDataset(data_path, augment=False),
 			collate_fn=TCN.collate_batch,
 			**loader_kwargs)
 
@@ -262,9 +291,10 @@ def run_tuning():
 			logits = tcn(features.to(device, non_blocking=True))
 
 			for sample_logits, label in zip(logits, labels):
-				sample_logits = sample_logits.cpu().tolist()
+				sample_log_probabilities = torch.log_softmax(
+					sample_logits, dim=-1).cpu().tolist()
 
-				ctc_outputs.append(sample_logits)
+				ctc_outputs.append(sample_log_probabilities)
 				ctc_labels.append(label)
 
 			if len(ctc_labels) > 100:
@@ -298,7 +328,7 @@ def greedy_decoder(ctc):
 
 
 def _load_sentence_named_ctc(test_dir):
-	"""Load filename-labeled wav2vec CTC arrays in the decoder's alphabet order."""
+	"""Load filename-labeled wav2vec arrays as decoder-ordered log probabilities."""
 	import torchaudio
 
 	test_dir = Path(test_dir)
@@ -336,8 +366,15 @@ def _load_sentence_named_ctc(test_dir):
 
 		# gen.py suffixes repeated transcript filenames with _2, _3, etc.
 		text = re.sub(r"_\d+$", "", example_file.stem)
-		ctc_sequences.append(ctc)
-		texts.append(re.sub(f"[^{chars}]", " ", text.lower()))
+		ctc_sequences.append(np.log(
+			ctc,
+			out=np.full_like(ctc, -np.inf),
+			where=ctc > 0,
+		))
+		normalized_text = "".join(
+			character if character in chars else " "
+			for character in text.lower())
+		texts.append(" ".join(normalized_text.split()))
 
 	return ctc_sequences, texts
 
@@ -358,5 +395,5 @@ def test():
 	
 
 if __name__ == "__main__":
-	run_tuning()
+	test()
 	

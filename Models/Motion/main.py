@@ -65,6 +65,7 @@
 # sampled from 2 million articles in the CC-News dataset.
 
 from pathlib import Path
+import torch
 import data
 import LLM
 import TCN
@@ -96,7 +97,8 @@ bs = None
 def interactive(frame):
 	if transform and model and bs:
 		if (data := transform(frame)) is not None:
-			return bs(model(data))
+			log_probabilities = torch.log_softmax(model(data), dim=-1)[0, -1].tolist()
+			return bs(log_probabilities)
 
 	return None
 
@@ -111,7 +113,8 @@ def init_model(new_model="3d-raw"):
 		transform = data.interactive_transform
 		model = TCN.instantiate_model(model_dir / "best_TCN_3d.pth")
 
-	bs = BeamSearch.BeamSearcher(model_dir / "best_LLM.pth").incremental_prefix_beam_search
+	language_model = LLM.instantiate_model(model_dir / "best_LLM.pth")
+	bs = BeamSearch.BeamSearcher(language_model).incremental_prefix_beam_search
 
 	return interactive
 def train():
