@@ -39,7 +39,8 @@ def parse(data_dir: Path) -> dict:
 						continue                              # don't append tlx as a trial
 					typed = "".join(c for _, c in d["keyboard_log"])
 					if typed != d["final_text"]:
-						print(f"final_text != keyboard  in {file}")  # backspace disabled
+						print(f"final_text != keyboard  in {file}")  # There was a bug in which keystroke_log was not reset before the first phrase but final_text was
+						continue
 					if d["keyboard_log"] == []:
 						print(f"Empty keystroke log in {file}")
 						continue

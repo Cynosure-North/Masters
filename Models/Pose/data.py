@@ -3,7 +3,7 @@ import torch
 from pathlib import Path
 import numpy as np
 from sklearn.preprocessing import StandardScaler
-from sklearn.decomposition import PCA, IncrementalPCA
+from sklearn.decomposition import PCA
 
 chars = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z', ' ']
 SEED = 0
@@ -93,7 +93,7 @@ scaler = None
 pca = None
 
 def fit_scaler(train_data):
-	vectors = frame_to_vectors(train_data)
+	vectors = _frames_to_vectors(train_data)
 
 	global scaler
 	if scaler is None:
@@ -102,14 +102,31 @@ def fit_scaler(train_data):
 	scaler.partial_fit(vectors)
 
 def fit_pca(train_data, n_components=25):
-	vectors = frame_to_vectors(train_data)
+	vectors = _frames_to_vectors(train_data)
 	scaled = scaler.transform(vectors)
+	component_count = min(n_components, scaled.shape[1])
+	if scaled.shape[0] < component_count:
+		raise ValueError(
+			f"PCA needs at least {component_count} training contact frames; got {scaled.shape[0]}"
+		)
 
 	global pca
-	if pca is None:
-		pca = IncrementalPCA(n_components=min(n_components, scaled.shape[1]))
-
+	pca = PCA(n_components=component_count)
 	pca.fit(scaled)
+
+def fit_preprocessor(train_data, n_components=25):
+	"""Fit scaling and PCA once on the training contact events."""
+	vectors = _frames_to_vectors(train_data)
+	if not len(vectors):
+		raise ValueError("Cannot fit the pose preprocessor without training contact frames")
+	component_count = min(n_components, vectors.shape[1])
+	if vectors.shape[0] < component_count:
+		raise ValueError(
+			f"PCA needs at least {component_count} training contact frames; got {vectors.shape[0]}"
+		)
+	global scaler, pca
+	scaler = StandardScaler().fit(vectors)
+	pca = PCA(n_components=component_count).fit(scaler.transform(vectors))
 
 def get_preprocessor_state():
 	return {
@@ -126,9 +143,12 @@ def get_preprocessor_state():
 		},
 	}
 
-def load_preprocessor_state(state):
-	params_path = Path(__file__).parent / "data" / "preprocessor_params"
-	state = np.load(params_path, allow_pickle=True).item()
+def load_preprocessor_state(state=None):
+	if state is None:
+		params_path = Path(__file__).parent / "data" / "preprocessor_params.npy"
+		state = np.load(params_path, allow_pickle=True).item()
+	elif isinstance(state, (str, Path)):
+		state = np.load(state, allow_pickle=True).item()
 	global scaler, pca
 
 	scaler = StandardScaler()
@@ -144,11 +164,6 @@ def load_preprocessor_state(state):
 	pca.n_features_in_ = len(pca.mean_)
 
 def frame_to_vectors(frame, test=False):
-	if not hasattr(scaler, "mean_"):
-		raise ValueError("Scaler has not been fitted")
-	if not hasattr(pca, "components_"):
-		raise ValueError("PCA has not been fitted")
-
 	if test:
 		# Use the midpoint between the two wrist markers.
 		wrist = (frame[10] + frame[11]) / 2.0
@@ -159,8 +174,25 @@ def frame_to_vectors(frame, test=False):
 			(frame[6], frame[7], wrist),  # Index
 			(frame[8], frame[9], wrist) ) # Thumb
 	else:
-		wrist_l, wrist_r = frame[0], frame[7]
-		finger_pairs = None	# todo: I forgot to record knuckle positions...
+		# Phase-2 frames are rows from parse_dataframe, with landmarks stored in
+		# named XYZ columns. Contact rows identify which hand was used.
+		hand = frame.get("hand")
+		if hand not in {"left", "right"}:
+			raise ValueError("frame must identify the contacting hand as 'left' or 'right'")
+
+		hand_prefix = f"{hand}_hand"
+
+		def landmark(name):
+			return np.asarray(
+				[frame[f"{hand_prefix}_{name}_{axis}"] for axis in "xyz"],
+				dtype=np.float32,
+			)
+
+		wrist = landmark("wrist")
+		finger_pairs = tuple(
+			(landmark(f"{finger}_knuckle"), landmark(f"{finger}_fingertip"), wrist)
+			for finger in ("little", "ring", "middle", "index", "thumb")
+		)
 
 	vectors = []
 	for knuckle, fingertip, wrist in finger_pairs:
@@ -171,11 +203,34 @@ def frame_to_vectors(frame, test=False):
 
 	return np.asarray(vectors, dtype=np.float32).reshape(-1)
 
+def _frames_to_vectors(frames):
+	if isinstance(frames, dict) or (hasattr(frames, "get") and not hasattr(frames, "columns")):
+		frames = [frames]
+	else:
+		array = np.asarray(frames)
+		if array.ndim == 1 and array.size == 30 and array.dtype != object:
+			return array.astype(np.float32, copy=False).reshape(1, 30)
+		if array.ndim == 2 and array.shape[1] == 30 and array.dtype != object:
+			return array.astype(np.float32, copy=False)
+		frames = list(frames)
+	if not frames:
+		return np.empty((0, 30), dtype=np.float32)
+	return np.stack([frame_to_vectors(frame) for frame in frames])
+
 def _pose_adjustment(frame):
-	return pca.transform(scaler.transform(frame_to_vectors(frame)))
+	if not hasattr(scaler, "mean_"):
+		raise ValueError("Scaler has not been fitted")
+	if not hasattr(pca, "components_"):
+		raise ValueError("PCA has not been fitted")
+	return pca.transform(scaler.transform(frame_to_vectors(frame).reshape(1, -1)))[0]
 
 def transform(frames):
-	return np.vectorize(_pose_adjustment)(frames)
+	vectors = _frames_to_vectors(frames)
+	if not hasattr(scaler, "mean_"):
+		raise ValueError("Scaler has not been fitted")
+	if not hasattr(pca, "components_"):
+		raise ValueError("PCA has not been fitted")
+	return pca.transform(scaler.transform(vectors))
 
 def interactive_transform(frame):
 	return _pose_adjustment(frame)

@@ -3,6 +3,7 @@ from pathlib import Path
 import numpy as np
 import csv
 import sys
+import datetime as dt
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 from fit_shape import vector_to_surface, surface_uv, principal_curvature_frame
 
@@ -247,6 +248,10 @@ def _first_touching_frames(frames, left_hand, right_hand):
 def _unwrap_adjustment(frame, finger, surface, compressibility, rest_uv):
 	""" return [uv, normal, principal curvatures, compressibility]"""
 	point = frame[finger_idxs[finger]]
+	return _unwrap_adjustment_at_point(point, surface, compressibility, rest_uv)
+
+def _unwrap_adjustment_at_point(point, surface, compressibility, rest_uv):
+	"""Return geometric contact features for a fingertip position."""
 	uv = surface_uv(point, surface)
 	# normal, tangent_u, tangent_v, curvature_0, curvature_1
 	res = principal_curvature_frame(point, surface)
@@ -269,6 +274,89 @@ def transform(frames, left_hand, right_hand):
 			result.append(_unwrap_adjustment(frames[idx], val[0], hand.shape, hand.compressibility, hand.rest_uv))
 
 	return np.asarray(result)
+
+def identify_phase2_finger(row, hand):
+	"""Return the phase-two fingertip nearest the calibrated hand surface."""
+	hand_name = row.get("hand")
+	if hand_name not in {"left", "right"}:
+		raise ValueError("Contact row must identify its hand as 'left' or 'right'")
+	prefix = f"{hand_name}_hand"
+	candidates = []
+	for finger in ("thumb", "index", "middle", "ring", "little"):
+		columns = [f"{prefix}_{finger}_fingertip_{axis}" for axis in "xyz"]
+		try:
+			point = np.asarray([row[column] for column in columns], dtype=np.float32)
+		except (KeyError, TypeError, ValueError):
+			continue
+		if not np.isfinite(point).all():
+			continue
+		distance = float(np.linalg.norm(vector_to_surface(point, hand.shape)))
+		candidates.append((distance, finger, point))
+	if not candidates:
+		raise ValueError(
+			f"Contact row at {row.get('timestamp')!r} has no valid fingertip coordinates"
+		)
+	_, finger, point = min(candidates, key=lambda candidate: candidate[0])
+	return finger, point
+
+def transform_phase2(left_contacting_frames, right_contacting_frames, left_hand, right_hand):
+	"""Transform phase-two keypress rows into chronological contact features.
+
+	Each row contains the selected hand's named fingertip coordinates. The fingertip
+	closest to that hand's calibrated surface is treated as the contacting finger.
+	"""
+	contact_rows = (
+		[(row, left_hand, "left") for row in left_contacting_frames]
+		+ [(row, right_hand, "right") for row in right_contacting_frames]
+	)
+	if not contact_rows:
+		return np.empty((0, 16), dtype=np.float32)
+
+	def timestamp_key(row):
+		value = row.get("timestamp")
+		if isinstance(value, np.datetime64):
+			return float(value.astype("datetime64[us]").astype(np.int64))
+		if isinstance(value, (int, float, np.integer, np.floating)):
+			return float(value)
+		if isinstance(value, str):
+			try:
+				value = dt.datetime.fromisoformat(value)
+			except ValueError:
+				value = dt.time.fromisoformat(value)
+		if isinstance(value, dt.datetime):
+			return (
+				value.toordinal() * 86_400
+				+ value.hour * 3_600
+				+ value.minute * 60
+				+ value.second
+				+ value.microsecond / 1_000_000
+			)
+		if isinstance(value, dt.time):
+			return (
+				value.hour * 3_600
+				+ value.minute * 60
+				+ value.second
+				+ value.microsecond / 1_000_000
+			)
+		raise ValueError(f"Contact row has an invalid timestamp: {value!r}")
+
+	contact_rows.sort(key=lambda item: (
+		timestamp_key(item[0]),
+		item[0].get("keystroke_index", 0),
+	))
+	result = []
+	for row, hand, expected_hand in contact_rows:
+		hand_name = row.get("hand")
+		if hand_name != expected_hand:
+			raise ValueError(
+				f"Expected a {expected_hand}-hand contact row, got {hand_name!r}"
+			)
+		_, point = identify_phase2_finger(row, hand)
+		result.append(_unwrap_adjustment_at_point(
+			point, hand.shape, hand.compressibility, hand.rest_uv
+		))
+
+	return np.asarray(result, dtype=np.float32)
 
 currently_contacting = []
 displaced_keys = []

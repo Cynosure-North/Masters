@@ -1,27 +1,33 @@
 """Parse the raw data from the experiment, apply the relevant processing for each model, and save it to that model's data dir"""
 
 from collections import defaultdict
+import csv
 import hashlib
 from hmac import digest_size
 from pathlib import Path
 import numpy as np
-from calibration import calibrate_hand
+from calibration import calibrate_hand, simple_calibration
 import Pose.data as pose
 import Contact.data as contact
 import Motion.data as motion
 from collections import defaultdict
+import json
+import importlib.util
+import pandas as pd
+import datetime as dt
+import editdistance
 
 
 raw_data_folder = Path(r"H:\Research_Data\Morgana North(MHIT)\phase1")
+phase2_raw_data_folder = Path(r"H:\Research_Data\Morgana North(MHIT)\phase2")
 models_root = Path(__file__).resolve().parent 
-# pose_data_dir = models_root / "Pose" / "data" / "training"
+pose_data_dir = models_root / "Pose" / "data" / "training"
 contact_data_dir = models_root / "contact" / "data" / "3d"
 contact_data_dir_simple = models_root / "contact" / "data" / "3d-simple"
 motion_data_dir = models_root / "Motion" / "data" / "3d"
 motion_data_dir_raw = models_root / "Motion" / "data" / "3d-raw"
 motion_data_dir_no_diff = models_root / "Motion" / "data" / "3d-raw_no-diff"
-# data_dirs = [pose_data_dir, contact_data_dir, contact_data_dir_simple, motion_data_dir, motion_data_dir_raw]
-data_dirs = [motion_data_dir_no_diff]
+data_dirs = [pose_data_dir, contact_data_dir, contact_data_dir_simple, motion_data_dir, motion_data_dir_raw]
 cache_dir = models_root / "_cache"
 cache_dir.mkdir(exist_ok=True)
 
@@ -77,7 +83,6 @@ def file_generator(data_folder):
 						out.append(frames)
 				return out
 
-			# TODO: There are no calibrations for phase 2
 			calibrations = parse(calibration_files, filename=False)
 			sentences = parse(sentence_files)
 
@@ -128,9 +133,6 @@ def preprocess():
 			if all([(folder / output_file).exists() for folder in data_dirs]):
 				print(f"Skipping existing file: {output_file}")
 				continue
-				# It's fairly unlikely the code will get interrupted in between save statements
-				# and if it does and one or two files aren't saved as training data it's not a huge
-				# deal, so only checking one file is fine
 			print(f"Processing {output_file}")
 
 			# contact_frames = contact.transform(frames, left_hand, right_hand)
@@ -241,10 +243,8 @@ if __name__ == "__main__":
 
 ####################################
 
-def dataframe_parser(path):
+def parse_dataframe(path):
 	"""Return per-frame landmarks and angles; accept wrist markers within 15 cm opposite the fingers."""
-	import importlib.util
-	import pandas as pd
 
 	visualisation_path = Path(__file__).resolve().parent.parent / "Experiment" / "visualisation.py"
 	spec = importlib.util.spec_from_file_location("experiment_visualisation", visualisation_path)
@@ -328,15 +328,21 @@ def dataframe_parser(path):
 
 	return pd.DataFrame(rows, columns=columns)
 
-def correlate_keyboard_contacting_frames(fingertip_positions, keystroke_log):
-	"""Match in-range keypresses to frames; return rows, matched text, and omitted-key count."""
-	import datetime as dt
-	import pandas as pd
-
-	if not isinstance(fingertip_positions, pd.DataFrame):
-		raise TypeError("fingertip_positions must be a pandas DataFrame")
-	if "timestamp" not in fingertip_positions.columns:
-		raise ValueError("fingertip_positions must have a 'timestamp' column")
+def correlate_keyboard_contacting_frames(parsed_frames, keystroke_log):
+	"""Match keystrokes to parsed frames and split rows by inferred hand.
+	"""
+	if not isinstance(parsed_frames, pd.DataFrame):
+		raise TypeError("parsed_frames must be the DataFrame returned by parse_dataframe")
+	if "timestamp" not in parsed_frames.columns:
+		raise ValueError("parsed_frames must have a 'timestamp' column")
+	fingertip_columns = [
+		column for column in parsed_frames.columns
+		if "_fingertip_" in column and column.rsplit("_", 1)[-1] in {"x", "y", "z"}
+	]
+	if not fingertip_columns:
+		raise ValueError("parsed_frames must include fingertip position columns from parse_dataframe")
+	frame_columns = [column for column in ("frame_number", "timestamp") if column in parsed_frames.columns]
+	fingertip_positions = parsed_frames[frame_columns + fingertip_columns]
 	if keystroke_log is None:
 		raise TypeError("keystroke_log must be an iterable of (timestamp, character) pairs")
 
@@ -347,12 +353,8 @@ def correlate_keyboard_contacting_frames(fingertip_positions, keystroke_log):
 		if not isinstance(press[1], str):
 			raise TypeError(f"keystroke_log entry {index} has a non-string character")
 
-	frame_columns = list(fingertip_positions.columns)
-	result_columns = ["keystroke_timestamp", "character"] + [
-		column for column in frame_columns if column not in {"keystroke_timestamp", "character"}
-	]
 	if fingertip_positions.empty or not presses:
-		return pd.DataFrame(columns=result_columns), "", len(presses)
+		return [], [], "", len(presses)
 
 	def parse_timestamp(value):
 		missing = pd.isna(value)
@@ -457,26 +459,223 @@ def correlate_keyboard_contacting_frames(fingertip_positions, keystroke_log):
 				),
 			))
 
-	matched_rows = []
+	left_hand_rows = []
+	right_hand_rows = []
 	matched_characters = []
 	frame_start, frame_end = min(frame_times), max(frame_times)
-	for (original_timestamp, character), timestamp in zip(presses, key_times):
+	left_keys = set("qazwsxedcrfvtgby")
+	right_keys = set("byhnujmikolp")
+	def reach_scores(frame):
+		"""Measure how far each hand's fingertips cross the midpoint between roots."""
+		left_root = np.asarray([frame.get(f"left_hand_root_{axis}", np.nan) for axis in "xyz"], dtype=float)
+		right_root = np.asarray([frame.get(f"right_hand_root_{axis}", np.nan) for axis in "xyz"], dtype=float)
+		if not (np.isfinite(left_root).all() and np.isfinite(right_root).all()):
+			return 0.0, 0.0
+		axis = right_root - left_root
+		axis_length = np.linalg.norm(axis)
+		if not axis_length:
+			return 0.0, 0.0
+		axis /= axis_length
+		midpoint = (left_root + right_root) / 2
+		left_cross, right_cross = 0.0, 0.0
+		left_thumb_gap, right_thumb_gap = float("inf"), float("inf")
+		for hand, is_left in (("left_hand", True), ("right_hand", False)):
+			for finger in ("thumb", "index", "middle", "ring", "little"):
+				tip = np.asarray(
+					[frame.get(f"{hand}_{finger}_fingertip_{coordinate}", np.nan) for coordinate in "xyz"],
+					dtype=float,
+				)
+				if not np.isfinite(tip).all():
+					continue
+				projection = float(np.dot(tip - midpoint, axis))
+				if finger == "thumb":
+					if is_left:
+						left_thumb_gap = abs(projection)
+					else:
+						right_thumb_gap = abs(projection)
+				if is_left:
+					left_cross = max(left_cross, projection)
+				else:
+					right_cross = max(right_cross, -projection)
+		return left_cross, right_cross, left_thumb_gap, right_thumb_gap
+
+	def select_hand(character, frame):
+		"""Use the key's normal hand, unless the other hand clearly crosses over."""
+		left_cross, right_cross, left_thumb_gap, right_thumb_gap = reach_scores(frame)
+		crossing_margin = 0.02  # Ignore small excursions likely caused by tracking noise.
+		left_reaching = left_cross > crossing_margin
+		right_reaching = right_cross > crossing_margin
+		if character in left_keys and character not in right_keys:
+			return "right_hand" if right_reaching else "left_hand"
+		if character in right_keys and character not in left_keys:
+			return "left_hand" if left_reaching else "right_hand"
+		if character == "b":
+			return "right_hand" if right_reaching else "left_hand"
+		if character == "y":
+			return "left_hand" if left_reaching else "right_hand"
+		if character == " ":
+			return "left_hand" if left_thumb_gap <= right_thumb_gap else "right_hand"
+		return None
+
+	for keystroke_index, ((original_timestamp, character), timestamp) in enumerate(zip(presses, key_times)):
 		if timestamp < frame_start or timestamp > frame_end:
 			continue
 		frame_index = min(range(len(frame_times)), key=lambda index: abs(frame_times[index] - timestamp))
-		row = fingertip_positions.iloc[frame_index].to_dict()
+		parsed_frame = parsed_frames.iloc[frame_index]
+		hand = select_hand(character.lower(), parsed_frame)
+		hand_landmark_columns = [
+			column for column in parsed_frames.columns
+			if hand
+			and column.startswith(f"{hand}_")
+			and column.rsplit("_", 1)[-1] in {"x", "y", "z"}
+			and any(f"_{point}_" in column for point in ("wrist", "knuckle", "fingertip"))
+		]
+		row = parsed_frame[frame_columns + hand_landmark_columns].to_dict()
 		row["keystroke_timestamp"] = original_timestamp
+		row["keystroke_index"] = keystroke_index
 		row["character"] = character
-		matched_rows.append(row)
+		row["hand"] = hand.removesuffix("_hand") if hand else None
+		if hand == "left_hand":
+			left_hand_rows.append(row)
+		elif hand == "right_hand":
+			right_hand_rows.append(row)
 		matched_characters.append(character)
 
 	return (
-		pd.DataFrame(matched_rows, columns=result_columns),
+		left_hand_rows,
+		right_hand_rows,
 		"".join(matched_characters),
-		len(presses) - len(matched_rows),
+		len(presses) - len(matched_characters),
 	)
+	
 
-####################################
+def phase_2_file_generator():
+	data_dir = Path(__file__).parent.parent / "Data" / "phase2"
+	
+	for participant in data_dir.iterdir():
+		for surface in participant.iterdir():
+			if not surface.is_dir():
+				continue
+			
 
-# TODO: I'll want to fit a shape from finger positions at the point of contact
-# TODO: I'll want to filter out the samples in which people were clearly practicing/messing with the keyboard
+def phase_2_file_generator(data_folder):
+	for participant in sorted(data_folder.iterdir()):
+		for surface in sorted(participant.iterdir()):
+
+			if surface.is_file():
+				continue
+
+			for split in ["train", "validation", "test"]:
+				for folder in data_dirs:
+					(folder / split / surface.stem).mkdir(parents=True, exist_ok=True)
+
+			sentences = []
+			for file in surface.glob("*.txt"):
+				typing_data = json.loads((file.with_suffix("json").read_text())) 
+				keystroke_log = typing_data["keyboard_log"]
+
+				# Filter out the samples in which people were clearly practicing/messing with the keyboard
+				typed = "".join(c for _, c in keystroke_log)
+				quote = typing_data["quote"]
+				if typed != typing_data["final_text"] or editdistance.eval(typed, quote) >= len(quote):
+					continue
+
+				frames = parse_dataframe(file)
+				left_contacting_frames, right_contacting_frames, overlapping_letters, missed_keys = \
+					correlate_keyboard_contacting_frames(frames, keystroke_log)
+
+				if len(frames) < 10:
+					# There are a handful of ultra short frames, and maybe some 0-length ones idk why. Skip those
+					print(f"Zero length record: {f}")
+					continue
+				
+				print(f"{missed_keys}/{len(keystroke_log)} missed keystrokes in {file}")
+
+				sentences.append((quote, frames, left_contacting_frames, right_contacting_frames, overlapping_letters))
+
+
+			sentence_mean = sum([len(sentence[0]) for sentence in sentences])/len(sentences)
+			sentences = [x for x in sentences if (sentence_mean/5 < len(x[0]) and len(x[0]) < sentence_mean*3)]
+
+			yield sentences, participant.stem, surface.stem
+
+def preprocess_phase_2():
+	pose_records = {"train": [], "validation": [], "test": []}
+	for quotes, participant, surface in phase_2_file_generator(phase2_raw_data_folder):
+
+		def fingertip_positions(hand_name):
+			columns = [
+				f"{hand_name}_{finger}_fingertip_{axis}"
+				for finger in ("thumb", "index", "middle", "ring", "little")
+				for axis in "xyz"
+			]
+			positions = []
+			for quote_data in quotes:
+				frame_values = quote_data[1][columns].to_numpy(dtype=float).reshape(-1, 3)
+				positions.extend(frame_values[np.isfinite(frame_values).all(axis=1)])
+			if not positions:
+				raise ValueError(f"No tracked fingertip positions found for {hand_name}")
+			return positions
+
+		left_hand = simple_calibration(fingertip_positions("left_hand"))
+		right_hand = simple_calibration(fingertip_positions("right_hand"))
+
+		# TODO: Save two versions, one with the prompt text, and one with the typed text
+		# Noting that some of the prompt text may not be contained within overlapping letters, either because participants mistyped, or because it was cut off.
+		# Most mistypes occur because the participant accidentally pressed two keys at once, so if there are very close timestamps and one letter is incorrect that can be used to identify the right frame
+		for (quote, frames, left_contacting_frames, right_contacting_frames, overlapping_letters) in quotes:
+			filename = f"{participant.split('_')[1]}_{"".join(overlapping_letters)}"
+			split = ["validation", "test", "validation", "test", "validation", "test",
+			 "train", "train", "train", "train", "train"][
+				 int(hashlib.sha256(filename.encode('utf-8')).hexdigest(), 16) % 10]
+			output_file = Path(split, surface, f"{filename}.npy")
+
+			if all((folder / output_file).exists() for folder in data_dirs if folder != pose_data_dir):
+				print(f"Skipping existing file: {output_file}")
+				continue
+			print(f"Processing {output_file}")
+
+			contacting_frames = sorted(
+				left_contacting_frames + right_contacting_frames,
+				key=lambda row: row["timestamp"],
+			)
+			for contacting_frame in contacting_frames:
+				hand_name = contacting_frame["hand"]
+				hand = left_hand if hand_name == "left" else right_hand
+				try:
+					contact_finger, _ = contact.identify_phase2_finger(contacting_frame, hand)
+					pose_vector = pose.frame_to_vectors(contacting_frame)
+				except (KeyError, TypeError, ValueError):
+					continue
+				finger_label = f"{hand_name[0]}_{contact_finger}"
+				label = contacting_frame["character"].lower()
+				if np.isfinite(pose_vector).all() and label in pose.finger_to_keys[finger_label]:
+					pose_records[split].append((label, finger_label, contacting_frame))
+
+			contact_frames = contact.transform_phase2(
+				left_contacting_frames, right_contacting_frames, left_hand, right_hand
+			)
+			np.save(contact_data_dir / output_file, contact_frames)
+			# Simplified version only has UV coordinates of contact points and hand rest position
+			np.save(contact_data_dir_simple / output_file, contact_frames[:, :4])
+
+			np.save(motion_data_dir / output_file, motion.transform(frames, left_hand, right_hand))
+			np.save(motion_data_dir_no_diff / output_file, frames)
+
+	training_frames = [record[2] for record in pose_records["train"]]
+	pose.fit_preprocessor(training_frames)
+	pose_output_dir = pose_data_dir.parent
+	feature_columns = [f"feature_{index}" for index in range(25)]
+	for split, records in pose_records.items():
+		output_path = pose_output_dir / f"{split}.csv"
+		output_path.parent.mkdir(parents=True, exist_ok=True)
+		features = pose.transform([record[2] for record in records]) if records else np.empty((0, 25))
+		with output_path.open("w", newline="", encoding="utf-8") as output:
+			writer = csv.writer(output)
+			writer.writerow(["label", "finger", *feature_columns])
+			for (label, finger, _), feature_vector in zip(records, features):
+				writer.writerow([label, finger, *feature_vector.tolist()])
+
+	# Save scaler and PCA values with the data
+	preprocess_checkpoint = pose.get_preprocessor_state()
+	np.save(pose_output_dir / "preprocessor_params.npy", preprocess_checkpoint, allow_pickle=True)
