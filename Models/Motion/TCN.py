@@ -118,7 +118,12 @@ def save_checkpoint(model, destination, cleanup_previous=None):
 	if cleanup_previous:
 		cleanup_previous = Path(cleanup_previous)
 		for candidate in destination.parent.iterdir():
-			if candidate.is_file() and candidate.suffix == ".pth" and candidate.name.startswith(cleanup_previous.stem):
+			if (
+				candidate.is_file()
+				and candidate.suffix == ".pth"
+				and candidate.name.startswith(cleanup_previous.stem)
+				and not candidate.stem.endswith("_last")
+			):
 				candidate.unlink()
 
 def instantiate_model(model_path, **kwargs):
@@ -157,6 +162,7 @@ def train_model(
 	patience=5,
 	min_delta=0.0,
 	gradient_clip=None,
+	plateau_monitor=None,
 ):
 	
 	device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -202,7 +208,8 @@ def train_model(
 			if validation_dataloader is not None:
 				validation_loss, char_accuracy, _ = test_model(model, validation_dataloader)
 				message += f" -- validation loss: {validation_loss:9.6f}"
-				if validation_loss < best_validation_loss - min_delta:
+				improved = validation_loss < best_validation_loss - min_delta
+				if improved:
 					if patience == -1:
 						message += f" new best, char accuracy: {char_accuracy}"
 
@@ -213,7 +220,17 @@ def train_model(
 					stale_epochs = 0
 
 					save_checkpoint(model, checkpoint)
-				elif patience != -1:
+				if plateau_monitor is not None:
+					plateaued = plateau_monitor.observe(validation_loss)
+					if not improved:
+						message += (
+							f", patience: {plateau_monitor.stale_epochs}/{patience}"
+						)
+					if plateaued:
+						print(message)
+						print("Early stopping")
+						break
+				elif not improved and patience != -1:
 					stale_epochs += 1
 					message += f", patience: {stale_epochs}/{patience}"
 					if stale_epochs >= patience:
@@ -228,6 +245,7 @@ def train_model(
 
 	except KeyboardInterrupt:
 		print("Training interrupted")
+		raise
 
 	finally:
 		save_checkpoint(model, checkpoint_path.with_stem(f"{checkpoint_path.stem}_last"))
@@ -289,7 +307,9 @@ def main(
 		variant=VARIANT,
 		epochs=-1,
 		patience=25,
-		min_delta=0.0):
+		min_delta=0.0,
+		plateau_monitor=None,
+		num_workers=2):
 	project_dir = Path(__file__).resolve().parent
 	save_path = save_path_ or project_dir / "trained" / "best_TCN.pth"
 	drop_wrists = variant.endswith("_no-wrists")
@@ -299,7 +319,7 @@ def main(
 	validation_path = validation_path_ or data_dir / "validation"
 	test_path = test_path_ or data_dir / "test"
 
-	loader_kwargs = {"batch_size": 64, "num_workers": 2, "pin_memory": True}
+	loader_kwargs = {"batch_size": 64, "num_workers": num_workers, "pin_memory": True}
 	if not variant:
 		model = instantiate_model(save_path)
 
@@ -316,7 +336,10 @@ def main(
 		save_path = save_path.with_stem(f"{save_path.stem}_{variant}")
 		train_dataset = MotionDataset(train_path, drop_wrists=drop_wrists)
 		# The feature width depends on the selected preprocessing variant.
-		model = instantiate_model(save_path, input_features=train_dataset.input_features)
+		checkpoint_path = save_path.with_stem(save_path.stem.replace("best_", ""))
+		last_checkpoint = checkpoint_path.with_stem(f"{checkpoint_path.stem}_last")
+		model_path = last_checkpoint if last_checkpoint.exists() else save_path
+		model = instantiate_model(model_path, input_features=train_dataset.input_features)
 		if model.input_features != train_dataset.input_features:
 			raise ValueError(
 				f"Model expects {model.input_features} features per frame, "
@@ -340,7 +363,8 @@ def main(
 		epochs=epochs,
 		validation_dataloader=validation_dataloader,
 		patience=patience,
-		min_delta=min_delta)
+		min_delta=min_delta,
+		plateau_monitor=plateau_monitor)
 
 	# print("training complete")
 	save_checkpoint(trained_model, save_path,

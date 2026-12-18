@@ -10,6 +10,7 @@ Data/*.csv
 *.npy
 *.gguf
 *.txt
+*.log
 
 *.pyc
 __pycache__

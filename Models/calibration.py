@@ -125,6 +125,31 @@ def _fit_floor(frames: np.ndarray, reference_hand_position: np.ndarray | None):
 			raise RuntimeError("No points close enough to reference to find a floor")
 
 	frames = frames.reshape(-1, 3)
+	if len(frames) > 5_000:
+		cell_size = 0.005
+		while True:
+			cells, inverse = np.unique(
+				np.floor(frames[:, :2] / cell_size).astype(np.int64),
+				axis=0,
+				return_inverse=True,
+			)
+			minimum_heights = np.full(len(cells), np.inf)
+			np.minimum.at(minimum_heights, inverse, frames[:, 2])
+			selected = np.full(len(cells), len(frames), dtype=np.intp)
+			minimum_indices = np.flatnonzero(
+				frames[:, 2] == minimum_heights[inverse]
+			)
+			np.minimum.at(selected, inverse[minimum_indices], minimum_indices)
+			reduced_frames = frames[selected]
+			if len(reduced_frames) <= 5_000:
+				break
+			cell_size *= 2
+		print(
+			f"Reduced floor-fit points from {len(frames)} to {len(reduced_frames)} "
+			f"using {cell_size * 1000:g} mm XY cells",
+			flush=True,
+		)
+		frames = reduced_frames
 
 	# A local XY neighbourhood avoids selecting only the globally lowest part of an inclined or curved surface.
 	# Spatial buckets find the neighbours without allocating an O(n²) distance matrix.
@@ -215,6 +240,7 @@ def simple_calibration(contact_points: ArrayLike) -> Hand:
 
 	reference_point = np.mean(contact_points, axis=0)
 	shape_fit = _fit_floor(contact_points, reference_point)
-	rest_point, rest_uv = _rest_values(reference_point, shape_fit)
+	rest_point = reference_point + vector_to_surface(reference_point, shape_fit)
+	rest_uv = surface_uv(rest_point, shape_fit)
 
 	return Hand(shape_fit, 0, rest_point, rest_uv)

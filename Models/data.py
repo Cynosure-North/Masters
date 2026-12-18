@@ -17,6 +17,7 @@ import importlib.util
 import pandas as pd
 import datetime as dt
 import editdistance
+import time
 
 
 raw_data_folder = Path(r"H:\Research_Data\Morgana North(MHIT)\phase1")
@@ -79,10 +80,6 @@ def file_generator(data_folder):
 			def parse(files, filename=True):
 				out = []
 				for f in files:
-
-					if all([(folder / f).exists() for folder in data_dirs]):
-						print(f"Skipping existing file: {f}")
-						continue
 
 					record = eval(f.read_text(), {"__builtins__": {}, "array": np.array})
 					# I collected the frame timestamp, but I'm not using it at the moment so only grab the frames
@@ -151,7 +148,7 @@ def preprocess():
 			output_file = Path(split, surface, f"{filename}.npy")
 
 			if all([(folder / output_file).exists() for folder in data_dirs]):
-				print(f"Skipping processing existing file: {output_file}")
+				print(f"Skipping existing file: {output_file}")
 				continue
 			print(f"Processing {output_file}")
 
@@ -345,6 +342,49 @@ def parse_dataframe(path):
 		rows.append(row)
 
 	return pd.DataFrame(rows, columns=columns)
+
+def phase2_motion_points(parsed_frames):
+	"""Convert phase-two landmarks to Motion's 14-point frame layout."""
+	if not isinstance(parsed_frames, pd.DataFrame):
+		raise TypeError("parsed_frames must be the DataFrame returned by parse_dataframe")
+
+	frame_count = len(parsed_frames)
+	valid_frames = np.ones(frame_count, dtype=bool)
+	hand_points = []
+	for hand in ("left_hand", "right_hand"):
+		def coordinates(point):
+			columns = [f"{hand}_{point}_{axis}" for axis in "xyz"]
+			return parsed_frames[columns].to_numpy(dtype=float)
+
+		wrist = coordinates("wrist")
+		root = coordinates("root")
+		fingertips = np.stack([
+			coordinates(f"{finger}_fingertip")
+			for finger in ("thumb", "index", "middle", "ring", "little")
+		], axis=1)
+
+		valid_frames &= (
+			np.isfinite(root).all(axis=1)
+			& np.isfinite(fingertips).all(axis=(1, 2))
+		)
+		wrist_tracked = np.isfinite(wrist).all(axis=1)
+		wrist_position = np.where(wrist_tracked[:, None], wrist, root)
+		wrist_to_root = root - wrist_position
+		lengths = np.linalg.norm(wrist_to_root, axis=1, keepdims=True)
+		wrist_direction = np.divide(
+			wrist_to_root,
+			lengths,
+			out=np.zeros_like(wrist_to_root),
+			where=lengths > 0,
+		)
+		hand_points.append(np.concatenate((
+			wrist_position[:, None, :],
+			wrist_direction[:, None, :],
+			fingertips,
+		), axis=1))
+
+	points = np.concatenate(hand_points, axis=1)
+	return points[valid_frames].astype(np.float32, copy=False)
 
 def correlate_keyboard_contacting_frames(parsed_frames, keystroke_log):
 	"""Match keystrokes to parsed frames and split rows by inferred hand.
@@ -696,6 +736,8 @@ def phase_2_file_generator(data_folder):
 					continue
 
 				frames = parse_dataframe(file)
+
+				# TODO: I should probably move this out of file_generator
 				left_contacting_frames, right_contacting_frames, overlapping_letters, missed_keys = \
 						correlate_keyboard_contacting_frames(frames, keystroke_log)
 
@@ -758,18 +800,51 @@ def preprocess_phase_2():
 				raise ValueError(f"No tracked fingertip positions found for {hand_name}")
 			return positions
 
+		def calibrate(hand_name):
+			started = time.perf_counter()
+			print(f"Collecting {hand_name} fingertip positions for {participant}/{surface}", flush=True)
+			positions = fingertip_positions(hand_name)
+			print(
+				f"Calibrating {hand_name} with {len(positions)} points "
+				f"({time.perf_counter() - started:.1f}s elapsed)",
+				flush=True,
+			)
+			hand = simple_calibration(positions)
+			print(
+				f"Calibrated {hand_name} for {participant}/{surface} "
+				f"({time.perf_counter() - started:.1f}s)",
+				flush=True,
+			)
+			return hand
+
 		try:
-			left_hand = simple_calibration(fingertip_positions("left_hand"))
-			right_hand = simple_calibration(fingertip_positions("right_hand"))
+			left_hand = calibrate("left_hand")
+			right_hand = calibrate("right_hand")
 		except (RuntimeError, ValueError) as error:
 			log_processing_issue(
 				f"Hand calibration failed for {participant}/{surface}; skipping surface: {error}"
 			)
+			print(
+				f"Hand calibration failed for {participant}/{surface}: {error}; see "
+				f"{processing_log_path}",
+				flush=True,
+			)
 			continue
 
-		print(f"hands calibrated for {participant}/{surface}")
+		print(f"Hands calibrated for {participant}/{surface}", flush=True)
 
-		for (quote, frames, left_contacting_frames, right_contacting_frames, overlapping_letters) in quotes:
+		for quote_index, (
+			quote,
+			frames,
+			left_contacting_frames,
+			right_contacting_frames,
+			overlapping_letters,
+		) in enumerate(quotes, start=1):
+			quote_started = time.perf_counter()
+			print(
+				f"Preparing quote {quote_index}/{len(quotes)} for {participant}/{surface}",
+				flush=True,
+			)
 			prompt_text, prompt_left, prompt_right, typed_text, typed_left, typed_right = \
 				align_phase2_text_frames(
 					quote,
@@ -777,11 +852,25 @@ def preprocess_phase_2():
 					left_contacting_frames,
 					right_contacting_frames,
 				)
+			print(
+				f"Aligned quote {quote_index}/{len(quotes)} "
+				f"({time.perf_counter() - quote_started:.1f}s)",
+				flush=True,
+			)
 
 			variants = [
 				("prompt", prompt_text, prompt_left, prompt_right),
 				("typed", typed_text, typed_left, typed_right),
 			]
+			pose_geometry_cache = {}
+			contact_feature_cache = {}
+			motion_features = None
+			motion_frames = phase2_motion_points(frames)
+			if len(motion_frames) < 2:
+				log_processing_issue(
+					f"Skipping Motion output for {participant}/{surface}/{quote}: "
+					f"only {len(motion_frames)} complete frames"
+				)
 
 			split_key = f"{participant.split('_')[1]}_{overlapping_letters}"
 			for variant_name, variant_text, variant_left, variant_right in variants:
@@ -810,16 +899,43 @@ def preprocess_phase_2():
 
 				contacting_frames = sorted(
 					variant_left + variant_right,
-					key=lambda row: row["timestamp"],
+					key=lambda row: (row["timestamp"], row.get("keystroke_index", 0)),
 				)
-				for contacting_frame in contacting_frames:
-					hand_name = contacting_frame["hand"]
-					hand = left_hand if hand_name == "left" else right_hand
-					try:
-						contact_finger, _ = contact.identify_phase2_finger(contacting_frame, hand)
-						pose_vector = pose.frame_to_vectors(contacting_frame)
-					except (KeyError, TypeError, ValueError):
+				variant_started = time.perf_counter()
+				print(
+					f"Preparing {variant_name} features for {len(contacting_frames)} "
+					f"keystrokes in {output_file}",
+					flush=True,
+				)
+				for frame_index, contacting_frame in enumerate(contacting_frames, start=1):
+					keystroke_index = contacting_frame["keystroke_index"]
+					if keystroke_index not in pose_geometry_cache:
+						hand_name = contacting_frame["hand"]
+						hand = left_hand if hand_name == "left" else right_hand
+						try:
+							contact_finger, _ = contact.identify_phase2_finger(
+								contacting_frame,
+								hand,
+							)
+							pose_vector = pose.frame_to_vectors(contacting_frame)
+							pose_geometry_cache[keystroke_index] = (
+								contact_finger,
+								pose_vector,
+							)
+						except (KeyError, TypeError, ValueError):
+							pose_geometry_cache[keystroke_index] = None
+
+					if frame_index % 25 == 0:
+						print(
+							f"Prepared {frame_index}/{len(contacting_frames)} "
+							f"{variant_name} keystrokes in {output_file}",
+							flush=True,
+						)
+					geometry = pose_geometry_cache[keystroke_index]
+					if geometry is None:
 						continue
+					hand_name = contacting_frame["hand"]
+					contact_finger, pose_vector = geometry
 					finger_label = f"{hand_name[0]}_{contact_finger}"
 					label = contacting_frame["character"].lower()
 					if np.isfinite(pose_vector).all() and label in pose.finger_to_keys[finger_label]:
@@ -828,15 +944,64 @@ def preprocess_phase_2():
 						)
 
 				if all(path.exists() for path in required_outputs):
-					print(f"Skipping existing file: {output_file}")
+					print(
+						f"Skipping existing file: {output_file} ({variant_name}; "
+						f"prepared in {time.perf_counter() - variant_started:.1f}s)",
+						flush=True,
+					)
 					continue
-				print(f"Processing {output_file} ({variant_name})")
+				print(
+					f"Processing {output_file} ({variant_name}; "
+					f"prepared in {time.perf_counter() - variant_started:.1f}s)",
+					flush=True,
+				)
 
 				for output_path in required_outputs:
 					output_path.parent.mkdir(parents=True, exist_ok=True)
 
-				contact_frames = contact.transform_phase2(
-					variant_left, variant_right, left_hand, right_hand
+				missing_contact_rows = [
+					row for row in contacting_frames
+					if row["keystroke_index"] not in contact_feature_cache
+				]
+				if missing_contact_rows:
+					ordered_missing_rows = sorted(
+						missing_contact_rows,
+						key=lambda row: (
+							row["timestamp"],
+							row.get("keystroke_index", 0),
+						),
+					)
+					left_rows = [
+						row for row in ordered_missing_rows if row["hand"] == "left"
+					]
+					right_rows = [
+						row for row in ordered_missing_rows if row["hand"] == "right"
+					]
+					new_contact_features = contact.transform_phase2(
+						left_rows,
+						right_rows,
+						left_hand,
+						right_hand,
+					)
+					if len(new_contact_features) != len(ordered_missing_rows):
+						raise RuntimeError(
+							"Contact feature rows did not match uncached keystrokes"
+						)
+					contact_feature_cache.update(
+						(row["keystroke_index"], features)
+						for row, features in zip(
+							ordered_missing_rows,
+							new_contact_features,
+						)
+					)
+
+				contact_frames = (
+					np.asarray([
+						contact_feature_cache[row["keystroke_index"]]
+						for row in contacting_frames
+					], dtype=np.float32)
+					if contacting_frames
+					else np.empty((0, 16), dtype=np.float32)
 				)
 				np.save(variant_output_dirs[contact_data_dir] / output_file, contact_frames)
 				# Simplified version only has UV coordinates of contact points and hand rest position
@@ -845,11 +1010,15 @@ def preprocess_phase_2():
 					contact_frames[:, :4],
 				)
 
-				np.save(
-					variant_output_dirs[motion_data_dir] / output_file,
-					motion.transform(frames, left_hand, right_hand),
-				)
-				np.save(variant_output_dirs[motion_data_dir_raw] / output_file, frames)
+				if len(motion_frames) >= 2:
+					if motion_features is None:
+						motion_features = motion.transform(
+							motion_frames,
+							left_hand,
+							right_hand,
+						)
+					np.save(variant_output_dirs[motion_data_dir] / output_file, motion_features)
+					np.save(variant_output_dirs[motion_data_dir_raw] / output_file, motion_frames)
 
 	training_frames = [
 		record[2]

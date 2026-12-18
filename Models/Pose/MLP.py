@@ -16,6 +16,7 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 from pathlib import Path
+import shutil
 from data import PoseDataset, finger_to_keys, load_preprocessor_state
 
 VARIANT="3d_prompt"
@@ -63,9 +64,11 @@ class PoseMLP(nn.Module):
 	
 def save_checkpoint(model, destination, cleanup_previous=None):
 	destination = Path(destination)
-	destination.mkdir(parents=True, exist_ok=True)
 	temporary_path = destination.with_name(f".{destination.name}.tmp")
-	
+	if temporary_path.exists():
+		shutil.rmtree(temporary_path)
+	temporary_path.mkdir(parents=True)
+
 	for name, finger in model.models.items():
 		finger_checkpoint = {
 			"model_config": {
@@ -78,12 +81,24 @@ def save_checkpoint(model, destination, cleanup_previous=None):
 			"optimizer_state_dict": finger.optimizer.state_dict() }
 		torch.save(finger_checkpoint, temporary_path / f"{name}.pth")
 
-	temporary_path.replace(destination)
+	backup_path = destination.with_name(f".{destination.name}.backup")
+	if backup_path.exists():
+		shutil.rmtree(backup_path)
+	if destination.exists():
+		destination.replace(backup_path)
+	try:
+		temporary_path.replace(destination)
+	except Exception:
+		if backup_path.exists():
+			backup_path.replace(destination)
+		raise
+	if backup_path.exists():
+		shutil.rmtree(backup_path)
 
 	if cleanup_previous:
 		for candidate in destination.parent.iterdir():
 			if candidate.is_dir() and candidate.name.startswith(cleanup_previous):
-				candidate.rmdir()
+				shutil.rmtree(candidate)
 
 def instantiate_model(model_path):
 	device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -123,7 +138,8 @@ def train_model(
 		epochs=10,
 		validation_dataloader=None,
 		patience=3,
-		min_delta=0.0):
+		min_delta=0.0,
+		plateau_monitor=None):
 	"""Train all ten finger classifiers on interleaved key/finger datapoints."""
 	device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 	model.to(device)
@@ -166,7 +182,8 @@ def train_model(
 
 		if validation_dataloader is not None:
 			validation_loss, _ = test_model(model, validation_dataloader)
-			if validation_loss < best_loss - min_delta:
+			improved = validation_loss < best_loss - min_delta
+			if improved:
 				checkpoint = checkpoint_path.with_stem(f"{checkpoint_path.stem}_{epoch}")
 
 				best_loss = validation_loss
@@ -174,7 +191,17 @@ def train_model(
 				stale_epochs = 0
 
 				save_checkpoint(model, checkpoint)
-			elif patience != -1:
+			if plateau_monitor is not None:
+				plateaued = plateau_monitor.observe(validation_loss)
+				if not improved:
+					message += (
+						f", patience: {plateau_monitor.stale_epochs}/{patience}"
+					)
+				if plateaued:
+					print(message)
+					print("Early stopping")
+					break
+			elif not improved and patience != -1:
 				stale_epochs += 1
 				message += f", patience: {stale_epochs}/{patience}"
 				if stale_epochs >= patience:
@@ -232,7 +259,9 @@ def main(
 		variant=VARIANT,
 		epochs=200,
 		patience=25,
-		min_delta=0.0):
+		min_delta=0.0,
+		plateau_monitor=None,
+		num_workers=2):
 	project_dir = Path(__file__).resolve().parent
 	save_path = save_path_ or project_dir / "trained" / f"final_MLP_{variant}.pth"
 	dataset_variant = variant.rsplit("_", 1)[-1]
@@ -251,10 +280,10 @@ def main(
 		save_path = save_path.with_stem(f"{save_path.stem}_3d")
 
 	if save_path.exists():
-		model.load_state_dict(torch.load(save_path, weights_only=True, map_location="cpu"))
+		model = instantiate_model(save_path)
 		print("loaded saved weights")
 
-	loader_kwargs = {"batch_size": 64, "num_workers": 2, "pin_memory": True}
+	loader_kwargs = {"batch_size": 64, "num_workers": num_workers, "pin_memory": True}
 	train_dataloader = DataLoader(PoseDataset(train_path), shuffle=True, **loader_kwargs)
 	validation_dataloader = DataLoader(PoseDataset(validation_path), shuffle=False, **loader_kwargs)
 	test_dataloader = DataLoader(PoseDataset(test_path), shuffle=False, **loader_kwargs)
@@ -267,7 +296,8 @@ def main(
 		epochs=epochs,
 		validation_dataloader=validation_dataloader,
 		patience=patience,
-		min_delta=min_delta)
+		min_delta=min_delta,
+		plateau_monitor=plateau_monitor)
 
 	print("training complete")
 	save_checkpoint(trained_model, save_path,

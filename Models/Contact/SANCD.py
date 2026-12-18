@@ -2,6 +2,7 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 from pathlib import Path
+import shutil
 
 import BiGRU
 import BERT
@@ -48,25 +49,42 @@ class SANCD(nn.Module):
 
 def save_checkpoint(model, destination, cleanup_previous=None):
 	destination = Path(destination)
-	destination.mkdir(parents=True, exist_ok=True)
+	temporary_path = destination.with_name(f".{destination.name}.tmp")
+	if temporary_path.exists():
+		shutil.rmtree(temporary_path)
+	temporary_path.mkdir(parents=True)
 	
 	checkpoint = {
 		"model_config": {
 			"confidence_threshold": model.threshold,
 		} }
 
-	temporary_path = destination.with_name(f".{destination.name}.tmp")
-
 	torch.save(checkpoint, temporary_path / "SANCD.pth")
 	BiGRU.save_checkpoint(model.bigru, temporary_path / "BiGRU.pth")
 	BERT.save_checkpoint(model.bert, temporary_path / "BERT.pth")
 
-	temporary_path.replace(destination)
+	backup_path = destination.with_name(f".{destination.name}.backup")
+	if backup_path.exists():
+		shutil.rmtree(backup_path)
+	if destination.exists():
+		destination.replace(backup_path)
+	try:
+		temporary_path.replace(destination)
+	except Exception:
+		if backup_path.exists():
+			backup_path.replace(destination)
+		raise
+	if backup_path.exists():
+		shutil.rmtree(backup_path)
 
 	if cleanup_previous:
 		for candidate in destination.parent.iterdir():
-			if candidate.is_dir() and candidate.name.startswith(cleanup_previous):
-				candidate.rmdir()
+			if (
+				candidate != destination
+				and candidate.is_dir()
+				and candidate.name.startswith(cleanup_previous)
+			):
+				shutil.rmtree(candidate)
 
 def instantiate_model(model_path, **kwargs):
 	device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -113,6 +131,7 @@ def train_model(
 	seed=SEED,
 	patience=25,
 	min_delta=0.0,
+	plateau_monitor=None,
 ):
 	"""Train BERT, then BiGRU, then alternate between both components."""
 	device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -128,7 +147,7 @@ def train_model(
 		model.train()
 		_set_requires_grad(model.bert, phase == "bert")
 		_set_requires_grad(model.bigru, phase == "bigru")
-		optimizers = (model.bert_optimizer, model.bigru_optimizer)
+		optimizers = (model.bert.optimizer, model.bigru.optimizer)
 		epoch_loss = 0.0
 		batch_count = 0
  
@@ -138,7 +157,7 @@ def train_model(
 			labels = labels.to(device, non_blocking=True)
 			active_index = 0 if phase == "bert" else 1
 			optimizer = optimizers[active_index]
-			scaler = model.bert_scaler if active_index == 0 else model.bigru_scaler
+			scaler = model.bert.scaler if active_index == 0 else model.bigru.scaler
 			optimizer.zero_grad(set_to_none=True)
 
 			with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=amp_enabled):
@@ -191,14 +210,25 @@ def train_model(
 				f"Validation -- Overall loss: {validation_metrics[0]:.6f}, "
 				f"Overall accuracy: {validation_metrics[1]:.4%}"
 			)
-			if validation_loss < best_validation_loss - min_delta:
+			improved = validation_loss < best_validation_loss - min_delta
+			if improved:
 				best_validation_loss = validation_loss
 				best_state = {
 					name: value.detach().cpu().clone()
 					for name, value in model.state_dict().items()
 				}
 				stale_epochs = 0
-			else:
+			if plateau_monitor is not None:
+				plateaued = plateau_monitor.observe(validation_loss)
+				if not improved:
+					print(
+						f"Validation plateau: "
+						f"{plateau_monitor.stale_epochs}/{patience}"
+					)
+				if plateaued:
+					print("Early stopping")
+					break
+			elif not improved:
 				stale_epochs += 1
 				print(f"Validation plateau: {stale_epochs}/{patience}")
 				if stale_epochs >= patience:
@@ -265,7 +295,9 @@ def main(
 		variant=VARIANT,
 		epochs=-1,
 		patience=25,
-		min_delta=0.0):
+		min_delta=0.0,
+		plateau_monitor=None,
+		num_workers=2):
 	project_dir = Path(__file__).resolve().parent
 	bigru_path = bigru_path_ or project_dir / "trained" / "final_BiGRU.pth"
 	bert_path = project_dir / "trained" / "best_BERT.pth"
@@ -273,13 +305,21 @@ def main(
 		bert_path = project_dir / "trained" / "final_BERT.pth"
 	save_path = save_path_ or project_dir / "trained" / "final_SANCD"
 	data_dir = project_dir / "data" / (variant or "geometric")
-	train_path = train_path_ or data_dir / "train.csv"
-	validation_path = validation_path_ or data_dir / "validation.csv"
-	test_path = test_path_ or data_dir / "test.csv"
+	train_split = "train" if variant else "train.csv"
+	validation_split = "validation" if variant else "validation.csv"
+	test_split = "test" if variant else "test.csv"
+	train_path = train_path_ or data_dir / train_split
+	validation_path = validation_path_ or data_dir / validation_split
+	test_path = test_path_ or data_dir / test_split
 
-	loader_kwargs = { "batch_size": 64, "collate_fn": pad_variable, "num_workers": 2, "pin_memory": True }
+	loader_kwargs = {
+		"batch_size": 64,
+		"collate_fn": pad_variable,
+		"num_workers": num_workers,
+		"pin_memory": True,
+	}
 
-	if not VARIANT:
+	if not variant:
 		train_dataloader = DataLoader(TestGeometricDataset(train_path), shuffle=True, **loader_kwargs)
 		validation_dataloader = DataLoader(TestGeometricDataset(validation_path), shuffle=False, **loader_kwargs)
 		test_dataloader = DataLoader(TestGeometricDataset(test_path), shuffle=False, **loader_kwargs)
@@ -307,7 +347,8 @@ def main(
 		use_amp=True,
 		validation_dataloader=validation_dataloader,
 		patience=patience,
-		min_delta=min_delta)
+		min_delta=min_delta,
+		plateau_monitor=plateau_monitor)
 
 	print("training complete")
 	save_checkpoint(trained_model, save_path,

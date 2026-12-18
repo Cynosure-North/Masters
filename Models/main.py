@@ -27,6 +27,28 @@ TRAINERS = {
 LOCAL_MODULES = {"MLP", "BiGRU", "BERT", "SANCD", "TCN", "data"}
 
 
+class PlateauMonitor:
+	def __init__(self, patience, min_delta):
+		self.patience = patience
+		self.min_delta = min_delta
+		self.best_loss = float("inf")
+		self.stale_epochs = 0
+		self.plateaued = False
+
+	def observe(self, validation_loss):
+		if validation_loss < self.best_loss - self.min_delta:
+			self.best_loss = validation_loss
+			self.stale_epochs = 0
+		else:
+			self.stale_epochs += 1
+		self.plateaued = self.stale_epochs >= self.patience
+		return self.plateaued
+
+	def start_next_cycle(self):
+		self.stale_epochs = 0
+		self.plateaued = False
+
+
 def _load_trainer(model_name):
 	"""Import a trainer with its sibling modules (especially ``data``) resolved locally."""
 	directory_name, module_name = TRAINERS[model_name]
@@ -41,7 +63,15 @@ def _load_trainer(model_name):
 		sys.path.remove(str(model_directory))
 
 
-def _train_one(model_name, variant, *, max_epochs, patience, min_delta):
+def _train_one(
+		model_name,
+		variant,
+		*,
+		max_epochs,
+		patience,
+		min_delta,
+		plateau_monitor,
+		num_workers):
 	trainer = _load_trainer(model_name)
 	if model_name == "pose":
 		return trainer.main(
@@ -49,14 +79,24 @@ def _train_one(model_name, variant, *, max_epochs, patience, min_delta):
 			epochs=max_epochs,
 			patience=patience,
 			min_delta=min_delta,
+			plateau_monitor=plateau_monitor,
+			num_workers=num_workers,
 		)
 	if model_name in {"bigru", "sancd"}:
 		kwargs = {
 			"variant": variant,
-			"epochs": max_epochs,
 			"patience": patience,
 			"min_delta": min_delta,
+			"plateau_monitor": plateau_monitor,
+			"num_workers": num_workers,
 		}
+		if model_name == "sancd":
+			if max_epochs < 5:
+				raise ValueError("SANCD requires max_epochs of at least 5")
+			# One SANCD epoch setting expands to about five alternating phase epochs.
+			kwargs["epochs"] = max_epochs // 5
+		else:
+			kwargs["epochs"] = max_epochs
 		if model_name == "sancd":
 			kwargs["bigru_path_"] = (
 				MODEL_ROOT / "Contact" / "trained" / f"final_BiGRU_{variant}.pth"
@@ -67,21 +107,28 @@ def _train_one(model_name, variant, *, max_epochs, patience, min_delta):
 		epochs=max_epochs,
 		patience=patience,
 		min_delta=min_delta,
+		plateau_monitor=plateau_monitor,
+		num_workers=num_workers,
 	)
 
 
 def train_models(
 	models: Mapping[str, Sequence[str]] | None = None,
 	*,
-	max_epochs: int = 1_000,
+	max_epochs: int = 50_000,
 	patience: int = 25,
 	min_delta: float = 1e-4,
+	max_rounds: int | None = None,
 	log_path: str | Path = MODEL_ROOT / "training.log",
+	num_workers: int = 0,
 ) -> dict[str, bool]:
-	"""Train selected variants independently and log failures while continuing.
+	"""Train variants in rotating epoch chunks until all plateau or stopped.
 
 	``models`` maps trainer names (``pose``, ``bigru``, ``sancd``, ``tcn``) to
-	variant names. When omitted, all currently generated variants are trained.
+	variant names. When omitted, all configured variants are trained.
+	Each active variant receives at most ``max_epochs`` epochs per turn.
+	Chunks resume from saved weights, preferring ``_last`` checkpoints when available.
+	``max_rounds=None`` runs indefinitely; finite values limit complete rounds.
 	"""
 	if max_epochs < 1:
 		raise ValueError("max_epochs must be at least 1")
@@ -89,8 +136,14 @@ def train_models(
 		raise ValueError("patience must be at least 1")
 	if min_delta < 0:
 		raise ValueError("min_delta cannot be negative")
+	if max_rounds is not None and max_rounds < 1:
+		raise ValueError("max_rounds must be at least 1 or None")
+	if num_workers < 0:
+		raise ValueError("num_workers cannot be negative")
 
 	selections = DEFAULT_VARIANTS if models is None else models
+	if max_epochs < 5 and "sancd" in selections:
+		raise ValueError("max_epochs must be at least 5 when training SANCD")
 	log_file = Path(log_path)
 	log_file.parent.mkdir(parents=True, exist_ok=True)
 	logger = logging.getLogger(f"model_training_{id(log_file)}")
@@ -104,6 +157,9 @@ def train_models(
 	logger.addHandler(handler)
 
 	results = {}
+	active = {}
+	monitors = {}
+	round_number = 0
 	try:
 		for model_name, variants in selections.items():
 			if model_name not in TRAINERS:
@@ -115,9 +171,26 @@ def train_models(
 				variants = (variants,)
 			for variant in variants:
 				task = f"{model_name}:{variant}"
+				monitor = PlateauMonitor(patience, min_delta)
+				monitors[task] = monitor
+				active[task] = (model_name, variant)
 
-				logger.info("Starting %s (max_epochs=%d, patience=%d)", task, max_epochs, patience)
-				print(f"######### Training {task}")
+		paused = set()
+		while active and (max_rounds is None or round_number < max_rounds):
+			round_number += 1
+			logger.info("Starting training round %d", round_number)
+
+			for task, (model_name, variant) in tuple(active.items()):
+				if task in paused:
+					continue
+
+				logger.info(
+					"Training chunk for %s (round=%d, max_epochs=%d)",
+					task,
+					round_number,
+					max_epochs,
+				)
+				print(f"######### Training {task} (round {round_number})")
 				try:
 					_train_one(
 						model_name,
@@ -125,21 +198,47 @@ def train_models(
 						max_epochs=max_epochs,
 						patience=patience,
 						min_delta=min_delta,
+						plateau_monitor=monitors[task],
+						num_workers=num_workers,
 					)
+				except KeyboardInterrupt:
+					raise
 				except Exception:
 					results[task] = False
-					logger.exception("Training failed for %s", task)
+					logger.exception("Training failed for %s; removing it from rotation", task)
 					print(f"Training failed for {task}; see {log_file}")
+					active.pop(task)
+					paused.discard(task)
 				else:
 					results[task] = True
-					logger.info("Training completed: %s", task)
+					if monitors[task].plateaued:
+						paused.add(task)
+						logger.info(
+							"%s reached a plateau (%d stale epochs); pausing until cycle reset",
+							task,
+							monitors[task].stale_epochs,
+						)
+						print(f"{task} plateaued; pausing until all active models plateau")
+					else:
+						logger.info("Training chunk completed for %s", task)
+
+			if active and set(active).issubset(paused):
+				logger.info("All active models plateaued; starting another cycle")
+				print("All active models plateaued; restarting the rotation")
+				for task in active:
+					monitors[task].start_next_cycle()
+				paused.clear()
+	except KeyboardInterrupt:
+		logger.info("Training stopped by user")
+		print("Training stopped by user; completed checkpoints are available to resume.")
 	finally:
 		handler.close()
 		logger.removeHandler(handler)
 
 	failed = [task for task, succeeded in results.items() if not succeeded]
 	print(
-		f"Training run finished: {len(results) - len(failed)} succeeded, "
+		f"Training stopped after {round_number} rounds: "
+		f"{len([succeeded for succeeded in results.values() if succeeded])} trained, "
 		f"{len(failed)} failed. Log: {log_file}"
 	)
 	return results

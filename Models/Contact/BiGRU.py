@@ -61,6 +61,7 @@ class BiGRU(nn.Module):
 
 
 def save_checkpoint(model, destination, cleanup_previous=None):
+	model = getattr(model, "_orig_mod", model)
 	destination = Path(destination)
 	destination.parent.mkdir(parents=True, exist_ok=True)
 
@@ -81,7 +82,13 @@ def save_checkpoint(model, destination, cleanup_previous=None):
 	if cleanup_previous:
 		cleanup_previous = Path(cleanup_previous)
 		for candidate in destination.parent.iterdir():
-			if candidate.is_file() and candidate.suffix == ".pth" and candidate.name.startswith(cleanup_previous.stem):
+			if (
+				candidate.is_file()
+				and candidate != destination
+				and candidate.suffix == ".pth"
+				and candidate.name.startswith(cleanup_previous.stem)
+				and not candidate.stem.endswith("_last")
+			):
 				candidate.unlink()
 
 
@@ -130,6 +137,7 @@ def train_model(
 	compile_model=True,
 	seed=SEED,
 	use_augmentation=True,
+	plateau_monitor=None,
 ):
 	"""Train, optionally early-stop on validation loss, and return the model."""
 	device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -181,11 +189,13 @@ def train_model(
 				validation_loss, _ = test_model(
 					model,
 					validation_dataloader,
-					use_amp=use_amp)
+					use_amp=use_amp,
+					compile_model=False)
 				model.train()
 				message += f", validation loss: {validation_loss:9.6f}"
 
-				if validation_loss < best_validation_loss - min_delta:
+				improved = validation_loss < best_validation_loss - min_delta
+				if improved:
 					checkpoint = checkpoint_path.with_stem(f"{checkpoint_path.stem}_{epoch}")
 
 					best_validation_loss = validation_loss
@@ -193,7 +203,17 @@ def train_model(
 					stale_epochs = 0
 
 					save_checkpoint(model, checkpoint)
-				elif patience != -1:
+				if plateau_monitor is not None:
+					plateaued = plateau_monitor.observe(validation_loss)
+					if not improved:
+						message += (
+							f", patience: {plateau_monitor.stale_epochs}/{patience}"
+						)
+					if plateaued:
+						print(message)
+						print("Early stopping")
+						break
+				elif not improved and patience != -1:
 					stale_epochs += 1
 					message += f", patience: {stale_epochs}/{patience}"
 					if stale_epochs >= patience:
@@ -208,6 +228,7 @@ def train_model(
 
 	except KeyboardInterrupt:
 		print("Training interrupted")
+		raise
 
 	finally:
 		save_checkpoint(model, checkpoint_path.with_stem(f"{checkpoint_path.stem}_last"))
@@ -266,7 +287,9 @@ def main(
 		variant=VARIANT,
 		epochs=-1,
 		patience=25,
-		min_delta=0.0):
+		min_delta=0.0,
+		plateau_monitor=None,
+		num_workers=2):
 	project_dir = Path(__file__).resolve().parent
 	save_path = save_path_ or project_dir / "trained" / "final_BiGRU.pth"
 	data_dir = project_dir / "data" / (variant or "geometric")
@@ -274,7 +297,12 @@ def main(
 	validation_path = validation_path_ or data_dir / "validation"
 	test_path = test_path_ or data_dir / "test"
 
-	loader_kwargs = {"batch_size": 64, "collate_fn": pad_variable, "num_workers": 2, "pin_memory": True}
+	loader_kwargs = {
+		"batch_size": 64,
+		"collate_fn": pad_variable,
+		"num_workers": num_workers,
+		"pin_memory": True,
+	}
 
 	if not variant:
 		model = instantiate_model(save_path)
@@ -286,11 +314,14 @@ def main(
 	else:
 		save_path = save_path.with_stem(f"{save_path.stem}_{variant}")
 
+		checkpoint_path = save_path.with_stem(save_path.stem.replace("final_", ""))
+		last_checkpoint = checkpoint_path.with_stem(f"{checkpoint_path.stem}_last")
+		model_path = last_checkpoint if last_checkpoint.exists() else save_path
 		if "simple" in variant:
-			model = instantiate_model(save_path, input_size=4)
+			model = instantiate_model(model_path, input_size=4)
 		else:
 			# Input is [uv, normal, tangent vectors, principal curvatures, compressibility] instead of [x, y]
-			model = instantiate_model(save_path, input_size=16, num_layers=3)
+			model = instantiate_model(model_path, input_size=16, num_layers=3)
 
 		train_dataloader = DataLoader(GeometricDataset(train_path), shuffle=True, **loader_kwargs)
 		validation_dataloader = DataLoader(GeometricDataset(validation_path), shuffle=False, **loader_kwargs)
@@ -306,6 +337,7 @@ def main(
 		validation_dataloader=validation_dataloader,
 		patience=patience,
 		min_delta=min_delta,
+		plateau_monitor=plateau_monitor,
 		gradient_clip=0.5,
 		use_amp=True)
 
