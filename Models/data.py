@@ -529,11 +529,11 @@ def correlate_keyboard_contacting_frames(parsed_frames, keystroke_log):
 		left_root = np.asarray([frame.get(f"left_hand_root_{axis}", np.nan) for axis in "xyz"], dtype=float)
 		right_root = np.asarray([frame.get(f"right_hand_root_{axis}", np.nan) for axis in "xyz"], dtype=float)
 		if not (np.isfinite(left_root).all() and np.isfinite(right_root).all()):
-			return 0.0, 0.0
+			return 0.0, 0.0, float("inf"), float("inf")
 		axis = right_root - left_root
 		axis_length = np.linalg.norm(axis)
 		if not axis_length:
-			return 0.0, 0.0
+			return 0.0, 0.0, float("inf"), float("inf")
 		axis /= axis_length
 		midpoint = (left_root + right_root) / 2
 		left_cross, right_cross = 0.0, 0.0
