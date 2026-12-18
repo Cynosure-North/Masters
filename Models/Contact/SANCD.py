@@ -111,6 +111,8 @@ def train_model(
 	use_amp=True,
 	validation_dataloader=None,
 	seed=SEED,
+	patience=25,
+	min_delta=0.0,
 ):
 	"""Train BERT, then BiGRU, then alternate between both components."""
 	device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -118,6 +120,9 @@ def train_model(
 	loss_fn = nn.CrossEntropyLoss(ignore_index=-100)
 	generator = torch.Generator(device=device).manual_seed(seed)
 	amp_enabled = use_amp and device.type == "cuda"
+	best_validation_loss = float("inf")
+	best_state = None
+	stale_epochs = 0
 
 	def run_epoch(phase, epoch):
 		model.train()
@@ -181,15 +186,31 @@ def train_model(
 		if validation_dataloader is not None:
 			# Report the overall loss across both components after every phase epoch.
 			validation_metrics = test_model(model, validation_dataloader, use_amp=use_amp)
+			validation_loss = validation_metrics[0]
 			print(
 				f"Validation -- Overall loss: {validation_metrics[0]:.6f}, "
 				f"Overall accuracy: {validation_metrics[1]:.4%}"
 			)
+			if validation_loss < best_validation_loss - min_delta:
+				best_validation_loss = validation_loss
+				best_state = {
+					name: value.detach().cpu().clone()
+					for name, value in model.state_dict().items()
+				}
+				stale_epochs = 0
+			else:
+				stale_epochs += 1
+				print(f"Validation plateau: {stale_epochs}/{patience}")
+				if stale_epochs >= patience:
+					print("Early stopping")
+					break
 		checkpoint = checkpoint_path.with_stem(f"{checkpoint_path.name}_{phase}_{epoch}")
 		save_checkpoint(model, checkpoint)
 
 	_set_requires_grad(model.bert, True)
 	_set_requires_grad(model.bigru, True)
+	if best_state is not None:
+		model.load_state_dict(best_state)
 	return model
 
 @torch.no_grad()
@@ -235,10 +256,21 @@ def test_model(
 	return overall_loss, overall_accuracy
 
 
-def main(train_path_=None, validation_path_=None, test_path_=None, bigru_path_=None, save_path_=None, variant=VARIANT, epochs=-1):
+def main(
+		train_path_=None,
+		validation_path_=None,
+		test_path_=None,
+		bigru_path_=None,
+		save_path_=None,
+		variant=VARIANT,
+		epochs=-1,
+		patience=25,
+		min_delta=0.0):
 	project_dir = Path(__file__).resolve().parent
 	bigru_path = bigru_path_ or project_dir / "trained" / "final_BiGRU.pth"
 	bert_path = project_dir / "trained" / "best_BERT.pth"
+	if not bert_path.exists():
+		bert_path = project_dir / "trained" / "final_BERT.pth"
 	save_path = save_path_ or project_dir / "trained" / "final_SANCD"
 	data_dir = project_dir / "data" / (variant or "geometric")
 	train_path = train_path_ or data_dir / "train.csv"
@@ -252,7 +284,8 @@ def main(train_path_=None, validation_path_=None, test_path_=None, bigru_path_=N
 		validation_dataloader = DataLoader(TestGeometricDataset(validation_path), shuffle=False, **loader_kwargs)
 		test_dataloader = DataLoader(TestGeometricDataset(test_path), shuffle=False, **loader_kwargs)
 	else:
-		bigru_path = save_path.with_stem(f"{save_path.stem}_{variant}")
+		if bigru_path_ is None:
+			bigru_path = bigru_path.with_stem(f"{bigru_path.stem}_{variant}")
 		save_path = save_path.with_stem(f"{save_path.stem}_{variant}")
 
 		train_dataloader = DataLoader(GeometricDataset(train_path), shuffle=True, **loader_kwargs)
@@ -269,10 +302,12 @@ def main(train_path_=None, validation_path_=None, test_path_=None, bigru_path_=N
 		checkpoint_path=save_path.with_stem(save_path.stem.replace("final_", "")),
 		bert_epochs=epochs,
 		bigru_epochs=epochs,
-		alternating_epochs=epochs*1.5,
+		alternating_epochs=int(epochs * 1.5),
 		gradient_clip=0.5,
 		use_amp=True,
-		validation_dataloader=validation_dataloader)
+		validation_dataloader=validation_dataloader,
+		patience=patience,
+		min_delta=min_delta)
 
 	print("training complete")
 	save_checkpoint(trained_model, save_path,

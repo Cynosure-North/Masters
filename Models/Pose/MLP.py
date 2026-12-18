@@ -18,7 +18,7 @@ from torch.utils.data import DataLoader
 from pathlib import Path
 from data import PoseDataset, finger_to_keys, load_preprocessor_state
 
-THREE_DIMENSIONS=False
+VARIANT="3d_prompt"
 
 class Inidiv_PoseMLP(nn.Module):
 	def __init__(self, *, inputs=25, neurons=60, outputs=9, layers=1):
@@ -122,7 +122,8 @@ def train_model(
 		*,
 		epochs=10,
 		validation_dataloader=None,
-		patience=3):
+		patience=3,
+		min_delta=0.0):
 	"""Train all ten finger classifiers on interleaved key/finger datapoints."""
 	device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 	model.to(device)
@@ -165,7 +166,7 @@ def train_model(
 
 		if validation_dataloader is not None:
 			validation_loss, _ = test_model(model, validation_dataloader)
-			if validation_loss < best_loss:
+			if validation_loss < best_loss - min_delta:
 				checkpoint = checkpoint_path.with_stem(f"{checkpoint_path.stem}_{epoch}")
 
 				best_loss = validation_loss
@@ -223,15 +224,26 @@ def test_model(model, dataloader):
 
 	return total_loss / max(total_count, 1), total_correct / max(total_count, 1)
 
-def main(train_path_=None, validation_path_=None, test_path_=None, save_path_=None):
+def main(
+		train_path_=None,
+		validation_path_=None,
+		test_path_=None,
+		save_path_=None,
+		variant=VARIANT,
+		epochs=200,
+		patience=25,
+		min_delta=0.0):
 	project_dir = Path(__file__).resolve().parent
-	save_path = save_path_ or project_dir / "trained" / "final_MLP.pth"
-	data_dir = project_dir / "data" 
+	save_path = save_path_ or project_dir / "trained" / f"final_MLP_{variant}.pth"
+	dataset_variant = variant.rsplit("_", 1)[-1]
+	if dataset_variant not in {"prompt", "typed"}:
+		raise ValueError(f"Unknown pose dataset variant: {variant}")
+	data_dir = project_dir / "data" / dataset_variant
 	train_path = train_path_ or data_dir / "train.csv"
 	validation_path = validation_path_ or data_dir / "validation.csv"
 	test_path = test_path_ or data_dir / "test.csv"
 
-	if not THREE_DIMENSIONS:
+	if "3d" not in variant:
 		model = PoseMLP()
 	else:
 		# IDEA: Could combine outputs of pose and contact models
@@ -252,8 +264,10 @@ def main(train_path_=None, validation_path_=None, test_path_=None, save_path_=No
 		model,
 		train_dataloader,
 		checkpoint_path=save_path.with_stem(save_path.stem.replace("final_", "")),
-		epochs=200,
-		validation_dataloader=validation_dataloader)
+		epochs=epochs,
+		validation_dataloader=validation_dataloader,
+		patience=patience,
+		min_delta=min_delta)
 
 	print("training complete")
 	save_checkpoint(trained_model, save_path,

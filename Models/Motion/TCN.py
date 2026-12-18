@@ -281,11 +281,20 @@ def test_model(model, dataloader):
 	return total_loss / max(batch_count, 1), accuracy, char_accuracy
 
 
-def main(train_path_=None, validation_path_=None, test_path_=None, save_path_=None, variant=VARIANT, epochs=-1):
+def main(
+		train_path_=None,
+		validation_path_=None,
+		test_path_=None,
+		save_path_=None,
+		variant=VARIANT,
+		epochs=-1,
+		patience=25,
+		min_delta=0.0):
 	project_dir = Path(__file__).resolve().parent
 	save_path = save_path_ or project_dir / "trained" / "best_TCN.pth"
-	# data_dir = project_dir / "data" / variant
-	data_dir = project_dir / "data" / "3d-raw_no-diff"
+	drop_wrists = variant.endswith("_no-wrists")
+	data_variant = variant.removesuffix("_no-wrists")
+	data_dir = project_dir / "data" / data_variant
 	train_path = train_path_ or data_dir / "train"
 	validation_path = validation_path_ or data_dir / "validation"
 	test_path = test_path_ or data_dir / "test"
@@ -295,14 +304,17 @@ def main(train_path_=None, validation_path_=None, test_path_=None, save_path_=No
 		model = instantiate_model(save_path)
 
 		train_dataloader = DataLoader(
-			TestMotionDataset(train_path), shuffle=True, collate_fn=collate_batch, **loader_kwargs)
+			TestMotionDataset(train_path, drop_wrists=drop_wrists),
+			shuffle=True, collate_fn=collate_batch, **loader_kwargs)
 		validation_dataloader = DataLoader(
-			TestMotionDataset(validation_path), shuffle=False, collate_fn=collate_batch, **loader_kwargs)
+			TestMotionDataset(validation_path, drop_wrists=drop_wrists),
+			shuffle=False, collate_fn=collate_batch, **loader_kwargs)
 		test_dataloader = DataLoader(
-			TestMotionDataset(test_path), shuffle=False, collate_fn=collate_batch, **loader_kwargs)
+			TestMotionDataset(test_path, drop_wrists=drop_wrists),
+			shuffle=False, collate_fn=collate_batch, **loader_kwargs)
 	else:
 		save_path = save_path.with_stem(f"{save_path.stem}_{variant}")
-		train_dataset = MotionDataset(train_path)
+		train_dataset = MotionDataset(train_path, drop_wrists=drop_wrists)
 		# The feature width depends on the selected preprocessing variant.
 		model = instantiate_model(save_path, input_features=train_dataset.input_features)
 		if model.input_features != train_dataset.input_features:
@@ -313,9 +325,11 @@ def main(train_path_=None, validation_path_=None, test_path_=None, save_path_=No
 		train_dataloader = DataLoader(
 			train_dataset, shuffle=True, collate_fn=collate_batch, **loader_kwargs)
 		validation_dataloader = DataLoader(
-			MotionDataset(validation_path), shuffle=False, collate_fn=collate_batch, **loader_kwargs)
+			MotionDataset(validation_path, drop_wrists=drop_wrists),
+			shuffle=False, collate_fn=collate_batch, **loader_kwargs)
 		test_dataloader = DataLoader(
-			MotionDataset(test_path), shuffle=False, collate_fn=collate_batch, **loader_kwargs)
+			MotionDataset(test_path, drop_wrists=drop_wrists),
+			shuffle=False, collate_fn=collate_batch, **loader_kwargs)
 		
 	print("data loaded")
 
@@ -325,7 +339,8 @@ def main(train_path_=None, validation_path_=None, test_path_=None, save_path_=No
 		checkpoint_path=save_path.with_stem(save_path.stem.replace("best_", "")),
 		epochs=epochs,
 		validation_dataloader=validation_dataloader,
-		patience=-1)
+		patience=patience,
+		min_delta=min_delta)
 
 	# print("training complete")
 	save_checkpoint(trained_model, save_path,

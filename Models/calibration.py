@@ -2,6 +2,7 @@
 
 import numpy as np
 from dataclasses import dataclass
+from numpy.typing import ArrayLike
 from fit_shape import fit_surface, surface_uv, vector_to_surface, SurfaceFit
 
 @dataclass(frozen=True)
@@ -113,7 +114,7 @@ def _only_squeeze(frame_sequences):
 		raise ValueError("No clear squeezes")
 
 
-def _fit_floor(frames: np.ndarray, reference_hand_position: np.ndarray):
+def _fit_floor(frames: np.ndarray, reference_hand_position: np.ndarray | None):
 	"""Fit a surface to the lower envelope of hand points near the reference pose."""
 
 	if reference_hand_position is not None:
@@ -200,7 +201,6 @@ def calibrate_hand(calibration_sequences: list[np.ndarray], surface: str) -> Han
 		return Hand(shape_fit, squeeze_amount, rest_point, rest_uv)
 
 		# IDEA: You could also use the basic motion model (or similar) to trigger the pose model
-		# unfortunately I messed up the data gathering and can't test that
 
 	else:
 		shape_fit = _fit_floor(np.concatenate(calibration_sequences), reference_hand_position)
@@ -208,9 +208,13 @@ def calibrate_hand(calibration_sequences: list[np.ndarray], surface: str) -> Han
 			
 		return Hand(shape_fit, 0, rest_point, rest_uv)
 
-def simple_calibration(contact_points: list[np.ndarray]) -> Hand:
-	shape_fit = _fit_floor(contact_points)	# Takes all of the fingertip positions
+def simple_calibration(contact_points: ArrayLike) -> Hand:
+	contact_points = np.asarray(contact_points, dtype=float)
+	if contact_points.ndim != 2 or contact_points.shape[1] != 3:
+		raise ValueError("contact_points must be an array of 3D points")
+
 	reference_point = np.mean(contact_points, axis=0)
+	shape_fit = _fit_floor(contact_points, reference_point)
 	rest_point, rest_uv = _rest_values(reference_point, shape_fit)
 
 	return Hand(shape_fit, 0, rest_point, rest_uv)

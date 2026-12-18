@@ -4,6 +4,7 @@ from collections import defaultdict
 import csv
 import hashlib
 from hmac import digest_size
+import logging
 from pathlib import Path
 import numpy as np
 from calibration import calibrate_hand, simple_calibration
@@ -21,7 +22,7 @@ import editdistance
 raw_data_folder = Path(r"H:\Research_Data\Morgana North(MHIT)\phase1")
 phase2_raw_data_folder = Path(r"H:\Research_Data\Morgana North(MHIT)\phase2")
 models_root = Path(__file__).resolve().parent 
-pose_data_dir = models_root / "Pose" / "data" / "training"
+pose_data_dir = models_root / "Pose" / "data"
 contact_data_dir = models_root / "contact" / "data" / "3d"
 contact_data_dir_simple = models_root / "contact" / "data" / "3d-simple"
 motion_data_dir = models_root / "Motion" / "data" / "3d"
@@ -30,6 +31,24 @@ motion_data_dir_no_diff = models_root / "Motion" / "data" / "3d-raw_no-diff"
 data_dirs = [pose_data_dir, contact_data_dir, contact_data_dir_simple, motion_data_dir, motion_data_dir_raw]
 cache_dir = models_root / "_cache"
 cache_dir.mkdir(exist_ok=True)
+processing_log_path = models_root / "data_processing_errors.log"
+processing_logger = logging.getLogger("models.data_processing")
+processing_logger.setLevel(logging.WARNING)
+processing_logger.propagate = False
+
+
+def log_processing_issue(message):
+	log_path = str(processing_log_path.resolve())
+	if not any(
+		getattr(handler, "baseFilename", None) == log_path
+		for handler in processing_logger.handlers
+	):
+		handler = logging.FileHandler(processing_log_path, encoding="utf-8")
+		handler.setFormatter(logging.Formatter(
+			"%(asctime)s %(levelname)s %(message)s"
+		))
+		processing_logger.addHandler(handler)
+	processing_logger.warning("%s", message)
 
 typo_ratios = defaultdict(lambda: defaultdict(list))
 # Surface error averages -- table: 11.83% cushion: 13.38% pipe: 23.19% legs: 20.05% 
@@ -46,10 +65,6 @@ def file_generator(data_folder):
 			if surface.is_file():
 				continue
 
-			for split in ["train", "validation", "test"]:
-				for folder in data_dirs:
-					(folder / split / surface.stem).mkdir(parents=True, exist_ok=True)
-
 
 			calibration_files = set(surface.glob("calibration_[0-9]*"))
 			sentence_files = [
@@ -64,6 +79,11 @@ def file_generator(data_folder):
 			def parse(files, filename=True):
 				out = []
 				for f in files:
+
+					if all([(folder / f).exists() for folder in data_dirs]):
+						print(f"Skipping existing file: {f}")
+						continue
+
 					record = eval(f.read_text(), {"__builtins__": {}, "array": np.array})
 					# I collected the frame timestamp, but I'm not using it at the moment so only grab the frames
 					frames = np.asarray([frame for _, frame in record])
@@ -131,7 +151,7 @@ def preprocess():
 			output_file = Path(split, surface, f"{filename}.npy")
 
 			if all([(folder / output_file).exists() for folder in data_dirs]):
-				print(f"Skipping existing file: {output_file}")
+				print(f"Skipping processing existing file: {output_file}")
 				continue
 			print(f"Processing {output_file}")
 
@@ -180,8 +200,6 @@ def preprocess():
 	# print(message)
 
 
-if __name__ == "__main__":
-	preprocess()
 
 # Typo rates by participant
 # 'session_2474e5e5': 'cushion': [0.0666],	'legs': [0.0],		'pipe': [0.1428],	'table': [0.0714]	= 0.0702
@@ -330,6 +348,7 @@ def parse_dataframe(path):
 
 def correlate_keyboard_contacting_frames(parsed_frames, keystroke_log):
 	"""Match keystrokes to parsed frames and split rows by inferred hand.
+	I don't want to just train on the quote, or just train on the final text, unfortunately the tracking data sometimes starts late and so misses button presses. That's why overlapping letters needs to be used
 	"""
 	if not isinstance(parsed_frames, pd.DataFrame):
 		raise TypeError("parsed_frames must be the DataFrame returned by parse_dataframe")
@@ -547,6 +566,95 @@ def correlate_keyboard_contacting_frames(parsed_frames, keystroke_log):
 		"".join(matched_characters),
 		len(presses) - len(matched_characters),
 	)
+
+def align_phase2_text_frames(prompt, overlapping_letters, left_contacting_frames, right_contacting_frames):
+	"""Align observed keystrokes to prompt characters and retain both labels."""
+	rows_by_keystroke = {}
+	for row in left_contacting_frames + right_contacting_frames:
+		keystroke_index = row.get("keystroke_index")
+		if keystroke_index is not None:
+			rows_by_keystroke.setdefault(keystroke_index, []).append(row)
+
+	prompt_rows = {"left": [], "right": []}
+	typed_rows = {"left": [], "right": []}
+	prompt_characters = []
+	typed_characters = []
+
+	overlap_rows = [
+		rows_by_keystroke[index]
+		for index in sorted(rows_by_keystroke)
+	]
+	if len(overlap_rows) != len(overlapping_letters):
+		raise ValueError("Overlapping letters do not match the contacting keystroke frames")
+
+	prompt_index_by_overlap_index = {}
+	distances = [[0] * (len(overlapping_letters) + 1) for _ in range(len(prompt) + 1)]
+	for prompt_index in range(len(prompt) + 1):
+		distances[prompt_index][0] = prompt_index
+	for overlap_index in range(len(overlapping_letters) + 1):
+		distances[0][overlap_index] = overlap_index
+	for prompt_index in range(1, len(prompt) + 1):
+		for overlap_index in range(1, len(overlapping_letters) + 1):
+			substitution_cost = prompt[prompt_index - 1] != overlapping_letters[overlap_index - 1]
+			distances[prompt_index][overlap_index] = min(
+				distances[prompt_index - 1][overlap_index] + 1,
+				distances[prompt_index][overlap_index - 1] + 1,
+				distances[prompt_index - 1][overlap_index - 1] + substitution_cost,
+			)
+
+	prompt_index = len(prompt)
+	overlap_index = len(overlapping_letters)
+	while prompt_index or overlap_index:
+		if (
+			prompt_index
+			and overlap_index
+			and distances[prompt_index][overlap_index]
+			== distances[prompt_index - 1][overlap_index - 1]
+			+ (prompt[prompt_index - 1] != overlapping_letters[overlap_index - 1])
+		):
+			prompt_index_by_overlap_index[overlap_index - 1] = prompt_index - 1
+			prompt_index -= 1
+			overlap_index -= 1
+		elif (
+			prompt_index
+			and distances[prompt_index][overlap_index]
+			== distances[prompt_index - 1][overlap_index] + 1
+		):
+			prompt_index -= 1
+		else:
+			overlap_index -= 1
+
+	for overlap_index, (typed_character, frame_rows) in enumerate(zip(overlapping_letters, overlap_rows)):
+		for frame_row in frame_rows:
+			row = dict(frame_row)
+			row["character"] = typed_character
+			hand = row.get("hand")
+			if hand in typed_rows:
+				typed_rows[hand].append(row)
+
+		if frame_rows:
+			typed_characters.append(typed_character)
+		prompt_index = prompt_index_by_overlap_index.get(overlap_index)
+		if prompt_index is None or not frame_rows:
+			continue
+
+		prompt_character = prompt[prompt_index]
+		prompt_characters.append(prompt_character)
+		for frame_row in frame_rows:
+			row = dict(frame_row)
+			row["character"] = prompt_character
+			hand = row.get("hand")
+			if hand in prompt_rows:
+				prompt_rows[hand].append(row)
+
+	return (
+		"".join(prompt_characters),
+		prompt_rows["left"],
+		prompt_rows["right"],
+		"".join(typed_characters),
+		typed_rows["left"],
+		typed_rows["right"],
+	)
 	
 
 def phase_2_file_generator():
@@ -567,11 +675,18 @@ def phase_2_file_generator(data_folder):
 
 			for split in ["train", "validation", "test"]:
 				for folder in data_dirs:
-					(folder / split / surface.stem).mkdir(parents=True, exist_ok=True)
+					if folder == pose_data_dir:
+						continue
+					for variant in ("prompt", "typed"):
+						variant_folder = folder.with_name(f"{folder.name}_{variant}")
+						(variant_folder / split / surface.stem).mkdir(
+							parents=True,
+							exist_ok=True,
+						)
 
 			sentences = []
 			for file in surface.glob("*.txt"):
-				typing_data = json.loads((file.with_suffix("json").read_text())) 
+				typing_data = json.loads((file.with_suffix(".json").read_text()))
 				keystroke_log = typing_data["keyboard_log"]
 
 				# Filter out the samples in which people were clearly practicing/messing with the keyboard
@@ -582,25 +697,51 @@ def phase_2_file_generator(data_folder):
 
 				frames = parse_dataframe(file)
 				left_contacting_frames, right_contacting_frames, overlapping_letters, missed_keys = \
-					correlate_keyboard_contacting_frames(frames, keystroke_log)
+						correlate_keyboard_contacting_frames(frames, keystroke_log)
 
 				if len(frames) < 10:
 					# There are a handful of ultra short frames, and maybe some 0-length ones idk why. Skip those
-					print(f"Zero length record: {f}")
+					print(f"Zero length record: {file}")
+					log_processing_issue(
+						f"Zero-length or too-short capture ({len(frames)} frames): {file}"
+					)
 					continue
 				
 				print(f"{missed_keys}/{len(keystroke_log)} missed keystrokes in {file}")
+				if missed_keys:
+					log_processing_issue(
+						f"Missing keystrokes ({missed_keys}/{len(keystroke_log)}): {file}"
+					)
 
-				sentences.append((quote, frames, left_contacting_frames, right_contacting_frames, overlapping_letters))
+				sentences.append((
+					quote,
+					frames,
+					left_contacting_frames,
+					right_contacting_frames,
+					overlapping_letters))
 
+
+			if not sentences:
+				log_processing_issue(
+					f"No valid captures remain after filtering; skipping {participant.stem}/{surface.stem}"
+				)
+				continue
 
 			sentence_mean = sum([len(sentence[0]) for sentence in sentences])/len(sentences)
 			sentences = [x for x in sentences if (sentence_mean/5 < len(x[0]) and len(x[0]) < sentence_mean*3)]
+			if not sentences:
+				log_processing_issue(
+					f"No captures remain after outlier filtering; skipping {participant.stem}/{surface.stem}"
+				)
+				continue
 
 			yield sentences, participant.stem, surface.stem
 
 def preprocess_phase_2():
-	pose_records = {"train": [], "validation": [], "test": []}
+	pose_records = {
+		variant: {"train": [], "validation": [], "test": []}
+		for variant in ("prompt", "typed")
+	}
 	for quotes, participant, surface in phase_2_file_generator(phase2_raw_data_folder):
 
 		def fingertip_positions(hand_name):
@@ -617,65 +758,132 @@ def preprocess_phase_2():
 				raise ValueError(f"No tracked fingertip positions found for {hand_name}")
 			return positions
 
-		left_hand = simple_calibration(fingertip_positions("left_hand"))
-		right_hand = simple_calibration(fingertip_positions("right_hand"))
+		try:
+			left_hand = simple_calibration(fingertip_positions("left_hand"))
+			right_hand = simple_calibration(fingertip_positions("right_hand"))
+		except (RuntimeError, ValueError) as error:
+			log_processing_issue(
+				f"Hand calibration failed for {participant}/{surface}; skipping surface: {error}"
+			)
+			continue
 
-		# TODO: Save two versions, one with the prompt text, and one with the typed text
-		# Noting that some of the prompt text may not be contained within overlapping letters, either because participants mistyped, or because it was cut off.
-		# Most mistypes occur because the participant accidentally pressed two keys at once, so if there are very close timestamps and one letter is incorrect that can be used to identify the right frame
+		print(f"hands calibrated for {participant}/{surface}")
+
 		for (quote, frames, left_contacting_frames, right_contacting_frames, overlapping_letters) in quotes:
-			filename = f"{participant.split('_')[1]}_{"".join(overlapping_letters)}"
-			split = ["validation", "test", "validation", "test", "validation", "test",
-			 "train", "train", "train", "train", "train"][
-				 int(hashlib.sha256(filename.encode('utf-8')).hexdigest(), 16) % 10]
-			output_file = Path(split, surface, f"{filename}.npy")
+			prompt_text, prompt_left, prompt_right, typed_text, typed_left, typed_right = \
+				align_phase2_text_frames(
+					quote,
+					overlapping_letters,
+					left_contacting_frames,
+					right_contacting_frames,
+				)
 
-			if all((folder / output_file).exists() for folder in data_dirs if folder != pose_data_dir):
-				print(f"Skipping existing file: {output_file}")
-				continue
-			print(f"Processing {output_file}")
+			variants = [
+				("prompt", prompt_text, prompt_left, prompt_right),
+				("typed", typed_text, typed_left, typed_right),
+			]
 
-			contacting_frames = sorted(
-				left_contacting_frames + right_contacting_frames,
-				key=lambda row: row["timestamp"],
-			)
-			for contacting_frame in contacting_frames:
-				hand_name = contacting_frame["hand"]
-				hand = left_hand if hand_name == "left" else right_hand
-				try:
-					contact_finger, _ = contact.identify_phase2_finger(contacting_frame, hand)
-					pose_vector = pose.frame_to_vectors(contacting_frame)
-				except (KeyError, TypeError, ValueError):
+			split_key = f"{participant.split('_')[1]}_{overlapping_letters}"
+			for variant_name, variant_text, variant_left, variant_right in variants:
+				if not variant_text:
 					continue
-				finger_label = f"{hand_name[0]}_{contact_finger}"
-				label = contacting_frame["character"].lower()
-				if np.isfinite(pose_vector).all() and label in pose.finger_to_keys[finger_label]:
-					pose_records[split].append((label, finger_label, contacting_frame))
 
-			contact_frames = contact.transform_phase2(
-				left_contacting_frames, right_contacting_frames, left_hand, right_hand
-			)
-			np.save(contact_data_dir / output_file, contact_frames)
-			# Simplified version only has UV coordinates of contact points and hand rest position
-			np.save(contact_data_dir_simple / output_file, contact_frames[:, :4])
+				filename = f"{participant.split('_')[1]}_{variant_text}"
+				split = ["validation", "test", "validation", "test", "validation", "test",
+				 "train", "train", "train", "train", "train"][
+					 int(hashlib.sha256(split_key.encode('utf-8')).hexdigest(), 16) % 10]
+				output_file = Path(split, surface, f"{filename}.npy")
 
-			np.save(motion_data_dir / output_file, motion.transform(frames, left_hand, right_hand))
-			np.save(motion_data_dir_no_diff / output_file, frames)
+				variant_output_dirs = {
+					folder: (
+						folder / variant_name
+						if folder == pose_data_dir
+						else folder.with_name(f"{folder.name}_{variant_name}")
+					)
+					for folder in data_dirs
+				}
+				required_outputs = [
+					output_dir / output_file
+					for folder, output_dir in variant_output_dirs.items()
+					if folder != pose_data_dir
+				]
 
-	training_frames = [record[2] for record in pose_records["train"]]
+				contacting_frames = sorted(
+					variant_left + variant_right,
+					key=lambda row: row["timestamp"],
+				)
+				for contacting_frame in contacting_frames:
+					hand_name = contacting_frame["hand"]
+					hand = left_hand if hand_name == "left" else right_hand
+					try:
+						contact_finger, _ = contact.identify_phase2_finger(contacting_frame, hand)
+						pose_vector = pose.frame_to_vectors(contacting_frame)
+					except (KeyError, TypeError, ValueError):
+						continue
+					finger_label = f"{hand_name[0]}_{contact_finger}"
+					label = contacting_frame["character"].lower()
+					if np.isfinite(pose_vector).all() and label in pose.finger_to_keys[finger_label]:
+						pose_records[variant_name][split].append(
+							(label, finger_label, contacting_frame)
+						)
+
+				if all(path.exists() for path in required_outputs):
+					print(f"Skipping existing file: {output_file}")
+					continue
+				print(f"Processing {output_file} ({variant_name})")
+
+				for output_path in required_outputs:
+					output_path.parent.mkdir(parents=True, exist_ok=True)
+
+				contact_frames = contact.transform_phase2(
+					variant_left, variant_right, left_hand, right_hand
+				)
+				np.save(variant_output_dirs[contact_data_dir] / output_file, contact_frames)
+				# Simplified version only has UV coordinates of contact points and hand rest position
+				np.save(
+					variant_output_dirs[contact_data_dir_simple] / output_file,
+					contact_frames[:, :4],
+				)
+
+				np.save(
+					variant_output_dirs[motion_data_dir] / output_file,
+					motion.transform(frames, left_hand, right_hand),
+				)
+				np.save(variant_output_dirs[motion_data_dir_raw] / output_file, frames)
+
+	training_frames = [
+		record[2]
+		for variant_records in pose_records.values()
+		for record in variant_records["train"]
+	]
+	if len(training_frames) < 25:
+		log_processing_issue(
+			f"Skipping Pose output: only {len(training_frames)} training contact frames; "
+			"at least 25 are required for PCA"
+		)
+		return
+
 	pose.fit_preprocessor(training_frames)
-	pose_output_dir = pose_data_dir.parent
 	feature_columns = [f"feature_{index}" for index in range(25)]
-	for split, records in pose_records.items():
-		output_path = pose_output_dir / f"{split}.csv"
-		output_path.parent.mkdir(parents=True, exist_ok=True)
-		features = pose.transform([record[2] for record in records]) if records else np.empty((0, 25))
-		with output_path.open("w", newline="", encoding="utf-8") as output:
-			writer = csv.writer(output)
-			writer.writerow(["label", "finger", *feature_columns])
-			for (label, finger, _), feature_vector in zip(records, features):
-				writer.writerow([label, finger, *feature_vector.tolist()])
+	for variant_name, variant_records in pose_records.items():
+		for split, records in variant_records.items():
+			variant_pose_data_dir = pose_data_dir / variant_name
+			output_path = variant_pose_data_dir / f"{split}.csv"
+			output_path.parent.mkdir(parents=True, exist_ok=True)
+			features = pose.transform([record[2] for record in records]) if records else np.empty((0, 25))
+			with output_path.open("w", newline="", encoding="utf-8") as output:
+				writer = csv.writer(output)
+				writer.writerow(["label", "finger", *feature_columns])
+				for (label, finger, _), feature_vector in zip(records, features):
+					writer.writerow([label, finger, *feature_vector.tolist()])
 
 	# Save scaler and PCA values with the data
 	preprocess_checkpoint = pose.get_preprocessor_state()
-	np.save(pose_output_dir / "preprocessor_params.npy", preprocess_checkpoint, allow_pickle=True)
+	np.save(
+		pose_data_dir / "preprocessor_params.npy",
+		preprocess_checkpoint,
+		allow_pickle=True,
+	)
+
+if __name__ == "__main__":
+	preprocess_phase_2()

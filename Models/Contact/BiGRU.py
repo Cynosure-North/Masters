@@ -147,7 +147,7 @@ def train_model(
 	epoch = 0
 
 	try:
-		while epoch != epochs():
+		while epoch != epochs:
 			model.train()
 			batch_count = 0
 			epoch_loss = 0
@@ -258,7 +258,15 @@ def test_model(
 	accuracy = total_correct / total_count if total_count else 0.0
 	return total_loss / batch_count, accuracy
 
-def main(train_path_=None, validation_path_=None, test_path_=None, save_path_=None, variant=VARIANT, epochs=-1):
+def main(
+		train_path_=None,
+		validation_path_=None,
+		test_path_=None,
+		save_path_=None,
+		variant=VARIANT,
+		epochs=-1,
+		patience=25,
+		min_delta=0.0):
 	project_dir = Path(__file__).resolve().parent
 	save_path = save_path_ or project_dir / "trained" / "final_BiGRU.pth"
 	data_dir = project_dir / "data" / (variant or "geometric")
@@ -296,6 +304,8 @@ def main(train_path_=None, validation_path_=None, test_path_=None, save_path_=No
 		checkpoint_path=save_path.with_stem(save_path.stem.replace("final_", "")),
 		epochs=epochs,
 		validation_dataloader=validation_dataloader,
+		patience=patience,
+		min_delta=min_delta,
 		gradient_clip=0.5,
 		use_amp=True)
 
