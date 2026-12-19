@@ -863,6 +863,7 @@ def preprocess_phase_2():
 				("typed", typed_text, typed_left, typed_right),
 			]
 			pose_geometry_cache = {}
+			contact_geometry_cache = {}
 			contact_feature_cache = {}
 			motion_features = None
 			motion_frames = phase2_motion_points(frames)
@@ -909,21 +910,43 @@ def preprocess_phase_2():
 				)
 				for frame_index, contacting_frame in enumerate(contacting_frames, start=1):
 					keystroke_index = contacting_frame["keystroke_index"]
-					if keystroke_index not in pose_geometry_cache:
+					if keystroke_index not in contact_geometry_cache:
 						hand_name = contacting_frame["hand"]
 						hand = left_hand if hand_name == "left" else right_hand
 						try:
-							contact_finger, _ = contact.identify_phase2_finger(
-								contacting_frame,
-								hand,
+							contact_geometry_cache[keystroke_index] = (
+								contact.identify_phase2_finger(
+									contacting_frame,
+									hand,
+								)
 							)
-							pose_vector = pose.frame_to_vectors(contacting_frame)
-							pose_geometry_cache[keystroke_index] = (
-								contact_finger,
-								pose_vector,
+						except (KeyError, TypeError, ValueError) as error:
+							contact_geometry_cache[keystroke_index] = None
+							log_processing_issue(
+								f"Skipping Contact/Pose record for {output_file} "
+								f"({variant_name}) at "
+								f"{contacting_frame.get('timestamp')!r}: {error}"
 							)
-						except (KeyError, TypeError, ValueError):
+
+					if keystroke_index not in pose_geometry_cache:
+						contact_geometry = contact_geometry_cache[keystroke_index]
+						if contact_geometry is None:
 							pose_geometry_cache[keystroke_index] = None
+						else:
+							contact_finger, _ = contact_geometry
+							try:
+								pose_vector = pose.frame_to_vectors(contacting_frame)
+								pose_geometry_cache[keystroke_index] = (
+									contact_finger,
+									pose_vector,
+								)
+							except (KeyError, TypeError, ValueError) as error:
+								pose_geometry_cache[keystroke_index] = None
+								log_processing_issue(
+									f"Skipping Pose record for {output_file} "
+									f"({variant_name}) at "
+									f"{contacting_frame.get('timestamp')!r}: {error}"
+								)
 
 					if frame_index % 25 == 0:
 						print(
@@ -963,52 +986,53 @@ def preprocess_phase_2():
 					row for row in contacting_frames
 					if row["keystroke_index"] not in contact_feature_cache
 				]
-				if missing_contact_rows:
-					ordered_missing_rows = sorted(
-						missing_contact_rows,
-						key=lambda row: (
-							row["timestamp"],
-							row.get("keystroke_index", 0),
-						),
-					)
-					left_rows = [
-						row for row in ordered_missing_rows if row["hand"] == "left"
-					]
-					right_rows = [
-						row for row in ordered_missing_rows if row["hand"] == "right"
-					]
-					new_contact_features = contact.transform_phase2(
-						left_rows,
-						right_rows,
-						left_hand,
-						right_hand,
-					)
-					if len(new_contact_features) != len(ordered_missing_rows):
-						raise RuntimeError(
-							"Contact feature rows did not match uncached keystrokes"
+				for row in missing_contact_rows:
+					keystroke_index = row["keystroke_index"]
+					contact_geometry = contact_geometry_cache[keystroke_index]
+					if contact_geometry is None:
+						contact_feature_cache[keystroke_index] = None
+						continue
+					_, point = contact_geometry
+					hand = left_hand if row["hand"] == "left" else right_hand
+					try:
+						features = contact.transform_phase2_point(point, hand)
+						if features.shape != (16,) or not np.isfinite(features).all():
+							raise ValueError("Contact features are not a finite 16-value vector")
+						contact_feature_cache[keystroke_index] = features
+					except (KeyError, TypeError, ValueError, FloatingPointError) as error:
+						contact_feature_cache[keystroke_index] = None
+						log_processing_issue(
+							f"Skipping Contact output for {output_file} "
+							f"({variant_name}) at {row.get('timestamp')!r}: {error}"
 						)
-					contact_feature_cache.update(
-						(row["keystroke_index"], features)
-						for row, features in zip(
-							ordered_missing_rows,
-							new_contact_features,
-						)
-					)
 
-				contact_frames = (
-					np.asarray([
-						contact_feature_cache[row["keystroke_index"]]
-						for row in contacting_frames
-					], dtype=np.float32)
-					if contacting_frames
-					else np.empty((0, 16), dtype=np.float32)
-				)
-				np.save(variant_output_dirs[contact_data_dir] / output_file, contact_frames)
-				# Simplified version only has UV coordinates of contact points and hand rest position
-				np.save(
-					variant_output_dirs[contact_data_dir_simple] / output_file,
-					contact_frames[:, :4],
-				)
+				if any(
+					contact_feature_cache[row["keystroke_index"]] is None
+					for row in contacting_frames
+				):
+					print(
+						f"Skipping Contact outputs for {output_file} ({variant_name}); "
+						"one or more keystrokes have invalid fingertip data",
+						flush=True,
+					)
+				else:
+					contact_frames = (
+						np.asarray([
+							contact_feature_cache[row["keystroke_index"]]
+							for row in contacting_frames
+						], dtype=np.float32).reshape(-1, 16)
+						if contacting_frames
+						else np.empty((0, 16), dtype=np.float32)
+					)
+					np.save(
+						variant_output_dirs[contact_data_dir] / output_file,
+						contact_frames,
+					)
+					# Simplified version only has UV coordinates of contact points and hand rest position
+					np.save(
+						variant_output_dirs[contact_data_dir_simple] / output_file,
+						contact_frames[:, :4],
+					)
 
 				if len(motion_frames) >= 2:
 					if motion_features is None:

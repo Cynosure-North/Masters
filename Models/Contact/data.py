@@ -261,6 +261,15 @@ def _unwrap_adjustment_at_point(point, surface, compressibility, rest_uv):
 		np.atleast_1d(compressibility),
 		*(np.asarray(value).reshape(-1) for value in res)))
 
+def transform_phase2_point(point, hand):
+	"""Transform an already identified phase-two contact point."""
+	return _unwrap_adjustment_at_point(
+		point,
+		hand.shape,
+		hand.compressibility,
+		hand.rest_uv,
+	)
+
 def transform(frames, left_hand, right_hand):
 	result = []
 
@@ -352,9 +361,7 @@ def transform_phase2(left_contacting_frames, right_contacting_frames, left_hand,
 				f"Expected a {expected_hand}-hand contact row, got {hand_name!r}"
 			)
 		_, point = identify_phase2_finger(row, hand)
-		result.append(_unwrap_adjustment_at_point(
-			point, hand.shape, hand.compressibility, hand.rest_uv
-		))
+		result.append(transform_phase2_point(point, hand))
 
 	return np.asarray(result, dtype=np.float32)
 
