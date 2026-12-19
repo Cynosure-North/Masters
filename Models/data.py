@@ -268,7 +268,7 @@ def parse_dataframe(path):
 	visualisation = importlib.util.module_from_spec(spec)
 	spec.loader.exec_module(visualisation)
 
-	description, records = visualisation.load_capture(path)
+	description, records = visualisation.iter_capture(path)
 	columns = ["frame_number", "timestamp"]
 	for hand in visualisation.HANDS:
 		columns.extend(f"{hand}_{point}_{axis}" for point in ("wrist", "root") for axis in "xyz")
@@ -735,7 +735,28 @@ def phase_2_file_generator(data_folder):
 				if typed != typing_data["final_text"] or editdistance.eval(typed, quote) >= len(quote):
 					continue
 
-				frames = parse_dataframe(file)
+				try:
+					frames = parse_dataframe(file)
+				except (
+					MemoryError,
+					OSError,
+					UnicodeError,
+					SyntaxError,
+					ValueError,
+					TypeError,
+					AttributeError,
+					RecursionError,
+				) as error:
+					log_processing_issue(
+						f"Capture parsing failed; skipping {file}: "
+						f"{type(error).__name__}: {error}"
+					)
+					print(
+						f"Capture parsing failed for {file}: {error}; see "
+						f"{processing_log_path}",
+						flush=True,
+					)
+					continue
 
 				# TODO: I should probably move this out of file_generator
 				left_contacting_frames, right_contacting_frames, overlapping_letters, missed_keys = \

@@ -11,6 +11,7 @@ Data/*.csv
 *.gguf
 *.txt
 *.log
+*.csv
 
 *.pyc
 __pycache__

@@ -181,38 +181,167 @@ distal_lengths = {		# NOTE: Needs to measured and calibrated for each user
  
  
 # ----------------------------------------------------------------------------- loading
+def _build_capture_node(node):
+	if isinstance(node, ast.Constant):
+		return node.value
+	if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+		value = _build_capture_node(node.operand)
+		return -value if isinstance(node.op, ast.USub) else value
+	if isinstance(node, ast.Tuple):
+		return tuple(_build_capture_node(element) for element in node.elts)
+	if isinstance(node, ast.List):
+		return [_build_capture_node(element) for element in node.elts]
+	if isinstance(node, ast.Call):
+		args = [_build_capture_node(argument) for argument in node.args]
+		kwargs = {
+			keyword.arg: _build_capture_node(keyword.value)
+			for keyword in node.keywords
+		}
+		if isinstance(node.func, ast.Attribute) and node.func.attr == "datetime":
+			return datetime.datetime(*args)
+		if isinstance(node.func, ast.Name):
+			return SimpleNamespace(**kwargs)
+	raise ValueError(f"Unsupported expression: {ast.dump(node)[:80]}")
+
+
+def _iter_capture_items(path):
+	"""Yield top-level items from a list/tuple repr without parsing the whole file."""
+	opening = None
+	closing = None
+	nested_closers = []
+	closing_for = {"[": "]", "(": ")", "{": "}"}
+	quote = None
+	escaped = False
+	item_parts = []
+	item_started = False
+	sequence_closed = False
+
+	def parse_item(source):
+		node = ast.parse(source, mode="eval").body
+		return _build_capture_node(node)
+
+	with Path(path).open("r", encoding="utf-8") as capture:
+		while True:
+			chunk = capture.read(1024 * 1024)
+			if not chunk:
+				break
+
+			index = 0
+			segment_start = 0
+			while index < len(chunk):
+				character = chunk[index]
+				if sequence_closed:
+					if not character.isspace():
+						raise ValueError("Unexpected content after capture sequence")
+					index += 1
+					continue
+
+				if opening is None:
+					if character.isspace():
+						index += 1
+						continue
+					if character not in "[(":
+						raise ValueError("Capture must start with a list or tuple")
+					opening = character
+					closing = "]" if opening == "[" else ")"
+					index += 1
+					segment_start = index
+					continue
+
+				if quote is not None:
+					if escaped:
+						escaped = False
+					elif character == "\\":
+						escaped = True
+					elif character == quote:
+						quote = None
+					index += 1
+					continue
+
+				if not item_started:
+					if character.isspace() or character == ",":
+						index += 1
+						continue
+					if not nested_closers and character == closing:
+						sequence_closed = True
+						index += 1
+						continue
+					item_started = True
+					segment_start = index
+
+				if character in "'\"":
+					quote = character
+				elif character in "[({":
+					nested_closers.append(closing_for[character])
+				elif character in "])}":
+					if nested_closers:
+						if character != nested_closers[-1]:
+							raise ValueError("Mismatched delimiters in capture")
+						nested_closers.pop()
+					elif character == closing:
+						source = "".join(item_parts + [chunk[segment_start:index]]).strip()
+						item_parts.clear()
+						item_started = False
+						sequence_closed = True
+						index += 1
+						if source:
+							yield parse_item(source)
+						continue
+					else:
+						raise ValueError("Mismatched delimiters in capture")
+				elif character == "," and not nested_closers:
+					source = "".join(item_parts + [chunk[segment_start:index]]).strip()
+					item_parts.clear()
+					item_started = False
+					index += 1
+					if source:
+						yield parse_item(source)
+					continue
+				index += 1
+
+			if item_started:
+				item_parts.append(chunk[segment_start:])
+
+	if not sequence_closed or nested_closers or quote is not None:
+		raise ValueError("Unterminated capture sequence")
+	if item_parts:
+		source = "".join(item_parts).strip()
+		if source:
+			yield parse_item(source)
+
+
+def iter_capture(path):
+	"""Return a capture description and an iterator of (timestamp, frame) records."""
+	items = _iter_capture_items(path)
+	missing = object()
+	first = next(items, missing)
+	if first is missing:
+		return None, iter(())
+
+	description = None
+	if not isinstance(first, tuple) and not hasattr(first, "prefix"):
+		description = first
+		first = next(items, missing)
+
+	def records():
+		pending = first
+		if pending is not missing:
+			yield pending if isinstance(pending, tuple) else (pending.suffix.timestamp, pending)
+		for item in items:
+			yield item if isinstance(item, tuple) else (item.suffix.timestamp, item)
+
+	return description, records()
+
+
 def load_capture(path):
-	"""Parse a NatNet repr() dump with ast (no NatNet classes needed).
- 
+	"""Parse a NatNet repr() dump without requiring NatNet classes.
+
 	Returns (description, records). `description` is the DataDescriptions if the dump starts
 	with one, else None. `records` is a list of (timestamp, DataFrame); the timestamp is taken
 	from frame.suffix.timestamp when the dump holds bare frames.
 	"""
-	def build(node):
-		if isinstance(node, ast.Constant):
-			return node.value
-		if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
-			v = build(node.operand)
-			return -v if isinstance(node.op, ast.USub) else v
-		if isinstance(node, ast.Tuple):
-			return tuple(build(e) for e in node.elts)
-		if isinstance(node, ast.List):
-			return [build(e) for e in node.elts]
-		if isinstance(node, ast.Call):
-			args = [build(a) for a in node.args]
-			kwargs = {k.arg: build(k.value) for k in node.keywords}
-			if isinstance(node.func, ast.Attribute) and node.func.attr == "datetime":
-				return datetime.datetime(*args)
-			if isinstance(node.func, ast.Name):
-				return SimpleNamespace(**kwargs)
-		raise ValueError(f"Unsupported expression: {ast.dump(node)[:80]}")
- 
-	items = build(ast.parse(Path(path).read_text(encoding="utf-8").strip(), mode="eval").body)
-	description = None
-	if items and not isinstance(items[0], tuple) and not hasattr(items[0], "prefix"):
-		description, *items = items
-	records = [it if isinstance(it, tuple) else (it.suffix.timestamp, it) for it in items]
-	return description, records
+	description, records = iter_capture(path)
+	return description, list(records)
  
  
 # ----------------------------------------------------------------------------- geometry
